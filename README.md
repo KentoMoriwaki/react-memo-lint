@@ -12,7 +12,7 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 
 ## 導入
 
-[Releases](https://github.com/KentoMoriwaki/react-compiler/releases) の tarball の URL を devDependencies に書く。npm には公開していない。
+[Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。
 
 リポジトリのルートに `react-memo.config.json` を置く。
 
@@ -75,8 +75,11 @@ lint だけでは、対象に選ばれなかった関数や、コメントで抑
 ## 開発
 
 ```sh
-(cd ../napi/transform-react && pnpm run build-dev --release)
-npm ci && npm run prepare-compiler && npm test
+npm ci
+npm test
 ```
 
-`package.json` の版を上げ、同じ版の `react-memo-lint-v*` タグを push すると、GitHub Actions が両環境でテストし、Release に tarball を置く。
+`npm test` は、`package.json` の `compiler` に固定した Compiler を fork の Release から取得し、ハッシュを確かめて `compiler/` に置く。Rust は要らない。
+
+- **リリース**: `package.json` の版を上げて main に入れ、同じ版の `v*` タグを push する。GitHub Actions が macOS と Linux でテストし、Compiler を同梱した tarball を Release に置く。
+- **Compiler の更新**: [fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) の `memo-ir` ブランチに本家の変更を取り込み、`memo-ir-v*` タグで Release を作ってから、ここの URL とハッシュを更新する。

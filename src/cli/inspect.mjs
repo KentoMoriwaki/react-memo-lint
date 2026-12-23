@@ -54,8 +54,8 @@ function load(name, options, ref) {
   if (!matches.length) throw new Error(name + " が見つかりません (" + (ref ?? "作業ツリー") + ")");
   if (matches.length > 1)
     throw new Error(
-      "--file で対象を指定してください\n"
-        + matches.map((m) => m.path + ":" + m.fn.node.loc.start.line).join("\n"),
+      "--file で対象を指定してください\n" +
+        matches.map((m) => m.path + ":" + m.fn.node.loc.start.line).join("\n"),
     );
   const { path, fn, source } = matches[0];
   const { compiled, success, ir } = compileTarget(path, source, fn, options.ir);
@@ -96,11 +96,11 @@ function main(args) {
   if (opts.help) return console.log(usage);
   const [cmd, name] = positionals;
   if (
-    positionals.length !== 2
-    || !["inspect", "impact", "source", "diff"].includes(cmd)
-    || (opts.ir && (cmd !== "source" || opts.binding))
-    || (cmd === "impact") !== Boolean(opts.change)
-    || (cmd === "impact" && opts.binding)
+    positionals.length !== 2 ||
+    !["inspect", "impact", "source", "diff"].includes(cmd) ||
+    (opts.ir && (cmd !== "source" || opts.binding)) ||
+    (cmd === "impact") !== Boolean(opts.change) ||
+    (cmd === "impact" && opts.binding)
   )
     throw new Error(usage);
   const result = load(

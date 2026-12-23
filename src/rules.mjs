@@ -30,8 +30,8 @@ const noManualMemoization = rule("Do not use React manual memoization.", (contex
   return {
     ImportSpecifier(node) {
       if (
-        node.parent.source.value === "react"
-        && manual.has(node.imported.name ?? node.imported.value)
+        node.parent.source.value === "react" &&
+        manual.has(node.imported.name ?? node.imported.value)
       )
         report(node);
     },
@@ -83,9 +83,9 @@ function isRef(context, expression, seen = new Set()) {
   if (expression.type === "CallExpression") return reactAPI(source, expression.callee) === "useRef";
   const def = definition(source, expression);
   return (
-    def?.type === "Variable"
-    && def.node.id.type === "Identifier"
-    && isRef(context, def.node.init, seen)
+    def?.type === "Variable" &&
+    def.node.id.type === "Identifier" &&
+    isRef(context, def.node.init, seen)
   );
 }
 
@@ -94,8 +94,8 @@ function isRef(context, expression, seen = new Set()) {
 function derivedBinding(def) {
   for (let node = def.name; node && node !== def.node; node = node.parent) {
     if (
-      node.type === "RestElement"
-      || (def.type === "Variable" && node.type === "AssignmentPattern")
+      node.type === "RestElement" ||
+      (def.type === "Variable" && node.type === "AssignmentPattern")
     )
       return true;
   }
@@ -154,23 +154,23 @@ function isPrimitive(context, expression) {
   if (expression.type === "Literal") return !expression.regex;
   if (expression.type === "TemplateLiteral") return true;
   if (
-    expression.type === "UnaryExpression"
-    && ["+", "-", "~", "!", "typeof", "void", "delete"].includes(expression.operator)
+    expression.type === "UnaryExpression" &&
+    ["+", "-", "~", "!", "typeof", "void", "delete"].includes(expression.operator)
   )
     return true;
   if (expression.type === "BinaryExpression") return true;
   const type = expressionType(context, expression);
   if (!type) return false;
   const primitive =
-    ts.TypeFlags.StringLike
-    | ts.TypeFlags.NumberLike
-    | ts.TypeFlags.BooleanLike
-    | ts.TypeFlags.BigIntLike
-    | ts.TypeFlags.ESSymbolLike
-    | ts.TypeFlags.Null
-    | ts.TypeFlags.Undefined
-    | ts.TypeFlags.Void
-    | ts.TypeFlags.Never;
+    ts.TypeFlags.StringLike |
+    ts.TypeFlags.NumberLike |
+    ts.TypeFlags.BooleanLike |
+    ts.TypeFlags.BigIntLike |
+    ts.TypeFlags.ESSymbolLike |
+    ts.TypeFlags.Null |
+    ts.TypeFlags.Undefined |
+    ts.TypeFlags.Void |
+    ts.TypeFlags.Never;
   return (type.isUnion() ? type.types : [type]).every((part) => (part.flags & primitive) !== 0);
 }
 
@@ -185,8 +185,8 @@ function existingOrPrimitive(context, expression, callback, seen = new Set()) {
       return !derivedBinding(def) && existingOrPrimitive(context, def.node.init, callback, seen);
     }
     if (
-      def?.type === "FunctionName"
-      && enclosingFunction(context.sourceCode, def.node) === callback
+      def?.type === "FunctionName" &&
+      enclosingFunction(context.sourceCode, def.node) === callback
     )
       return false;
     return true;
@@ -201,8 +201,8 @@ function existingOrPrimitive(context, expression, callback, seen = new Set()) {
         expression.consequent ?? expression.left,
         callback,
         new Set(seen),
-      )
-      && existingOrPrimitive(
+      ) &&
+      existingOrPrimitive(
         context,
         expression.alternate ?? expression.right,
         callback,
@@ -218,8 +218,8 @@ function existingOrPrimitive(context, expression, callback, seen = new Set()) {
     const name = type?.getSymbol()?.name;
     const method = propertyName(callee);
     if (
-      (["Map", "ReadonlyMap"].includes(name) && method === "get")
-      || (["Array", "ReadonlyArray"].includes(name) && ["at", "find", "findLast"].includes(method))
+      (["Map", "ReadonlyMap"].includes(name) && method === "get") ||
+      (["Array", "ReadonlyArray"].includes(name) && ["at", "find", "findLast"].includes(method))
     ) {
       return existingOrPrimitive(context, callee.object, callback, seen);
     }
@@ -283,18 +283,18 @@ const flatJsxMap = rule(
               ? attr.value.expression
               : undefined;
         if (
-          value
-          && !["JSXElement", "JSXFragment"].includes(value.type)
-          && !existingOrPrimitive(context, value, callback)
+          value &&
+          !["JSXElement", "JSXFragment"].includes(value.type) &&
+          !existingOrPrimitive(context, value, callback)
         )
           report(attr);
       }
       for (const child of expression.children) {
         if (
-          child.type === "JSXExpressionContainer"
-          && child.expression.type !== "JSXEmptyExpression"
-          && !["JSXElement", "JSXFragment"].includes(child.expression.type)
-          && !existingOrPrimitive(context, child.expression, callback)
+          child.type === "JSXExpressionContainer" &&
+          child.expression.type !== "JSXEmptyExpression" &&
+          !["JSXElement", "JSXFragment"].includes(child.expression.type) &&
+          !existingOrPrimitive(context, child.expression, callback)
         )
           report(child);
       }

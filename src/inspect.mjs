@@ -46,9 +46,9 @@ function parseCompiled(filename, source, { code, map }) {
   function original({ line, column }) {
     const entry = sourceMap.findEntry(line - 1, column);
     if (
-      entry.originalSource === undefined
-      || entry.generatedLine !== line - 1
-      || entry.generatedColumn !== column
+      entry.originalSource === undefined ||
+      entry.generatedLine !== line - 1 ||
+      entry.generatedColumn !== column
     )
       return;
     return {
@@ -95,11 +95,11 @@ export function compileTarget(filename, source, fn, printIR = false) {
     const failure = result.events.find((e) => e.kind === "TransformError") ?? matching[0];
     const reason = failure ? eventDiagnostic(filename, failure) : null;
     throw new Error(
-      filename
-        + ":"
-        + fn.node.loc.start.line
-        + " "
-        + (reason ? reason.kind + " " + (reason.reason ?? "") : "Compiler 未選択"),
+      filename +
+        ":" +
+        fn.node.loc.start.line +
+        " " +
+        (reason ? reason.kind + " " + (reason.reason ?? "") : "Compiler 未選択"),
     );
   }
   const name = nameOf(fn);
@@ -133,8 +133,8 @@ function cacheTest(test, cache) {
   if (left.type !== "MemberExpression" || !left.computed || left.object.name !== cache) return;
   if (test.node.operator === "!==") return [test.get("right")];
   if (
-    test.node.operator === "==="
-    && test.node.right.arguments?.[0]?.value === "react.memo_cache_sentinel"
+    test.node.operator === "===" &&
+    test.node.right.arguments?.[0]?.value === "react.memo_cache_sentinel"
   )
     return [];
 }
@@ -182,20 +182,20 @@ function cacheBlocks(compiled, success) {
     MemberExpression(path) {
       const { object, property, computed } = path.node;
       if (
-        computed
-        && object.name === cache
-        && property.type === "NumericLiteral"
-        && path.findParent((parent) => guards.has(parent))
+        computed &&
+        object.name === cache &&
+        property.type === "NumericLiteral" &&
+        path.findParent((parent) => guards.has(parent))
       )
         slots.add(property.value);
     },
   });
   if (slots.size !== success.memoSlots)
     throw new Error(
-      "キャッシュ条件の形式を確認してください。検出 "
-        + slots.size
-        + " / Compiler "
-        + success.memoSlots,
+      "キャッシュ条件の形式を確認してください。検出 " +
+        slots.size +
+        " / Compiler " +
+        success.memoSlots,
     );
   return { guards, producers };
 }
@@ -206,9 +206,9 @@ function readNames(expression, fn, resolve = (ref) => [ref.toString()]) {
     if (p.scope.getBinding(p.node.name)?.scope.getFunctionParent() !== fn.scope) return;
     let ref = p;
     while (
-      (ref.parentPath.isMemberExpression() || ref.parentPath.isOptionalMemberExpression())
-      && ref.key === "object"
-      && !ref.parent.computed
+      (ref.parentPath.isMemberExpression() || ref.parentPath.isOptionalMemberExpression()) &&
+      ref.key === "object" &&
+      !ref.parent.computed
     )
       ref = ref.parentPath;
     for (const name of resolve(ref)) names.add(name);
@@ -376,9 +376,9 @@ export function impact(rows, change) {
   const edges = [];
   for (const input of reached) {
     if (
-      rows.filter((r) => r.name === input).length > 1
-      && !input.startsWith("<")
-      && input !== "return"
+      rows.filter((r) => r.name === input).length > 1 &&
+      !input.startsWith("<") &&
+      input !== "return"
     )
       throw new Error("同名の変数を区別できません: " + input);
     for (const row of rows) {

@@ -79,10 +79,10 @@ export function check(args) {
   for (const diagnostic of diagnostics) diagnostic.file = relative(project.root, diagnostic.file);
   diagnostics.sort(
     (a, b) =>
-      a.file.localeCompare(b.file)
-      || a.line - b.line
-      || a.column - b.column
-      || a.kind.localeCompare(b.kind),
+      a.file.localeCompare(b.file) ||
+      a.line - b.line ||
+      a.column - b.column ||
+      a.kind.localeCompare(b.kind),
   );
   if (json) console.log(JSON.stringify({ summary, diagnostics }, null, 2));
   else {

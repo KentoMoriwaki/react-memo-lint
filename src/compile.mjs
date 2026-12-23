@@ -93,8 +93,8 @@ function compilerEvents(source, result) {
       case "bailout": {
         const error = result.errors.find(
           (candidate) =>
-            candidate.message === outcome.reason
-            && candidate.labels.some((label) => {
+            candidate.message === outcome.reason &&
+            candidate.labels.some((label) => {
               const { index } = locateLabel(label.start);
               return index >= outcome.start && index < outcome.end;
             }),
@@ -189,8 +189,8 @@ export function unselectedTargets(targets, results) {
       const start = event.fnLoc?.start;
       if (!start) return false;
       return (
-        (target.line === start.line && target.column === start.column)
-        || (target.bodyLine === start.line && target.bodyColumn === start.column)
+        (target.line === start.line && target.column === start.column) ||
+        (target.bodyLine === start.line && target.bodyColumn === start.column)
       );
     });
   });

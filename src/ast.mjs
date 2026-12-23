@@ -62,10 +62,10 @@ export function reactNamespace(source, node, seen = new Set()) {
   if (info?.module === "react" && info.name === "*") return true;
   const def = definition(source, node);
   return (
-    def?.type === "Variable"
-    && def.parent.kind === "const"
-    && def.node.id.type === "Identifier"
-    && reactNamespace(source, def.node.init, seen)
+    def?.type === "Variable" &&
+    def.parent.kind === "const" &&
+    def.node.id.type === "Identifier" &&
+    reactNamespace(source, def.node.init, seen)
   );
 }
 
@@ -82,9 +82,9 @@ export function reactAPI(source, node, seen = new Set()) {
       if (def.node.id.type === "ObjectPattern" && reactNamespace(source, def.node.init)) {
         const property = def.node.id.properties.find(
           (prop) =>
-            prop.type === "Property"
-            && prop.value.type === "Identifier"
-            && prop.value.name === node.name,
+            prop.type === "Property" &&
+            prop.value.type === "Identifier" &&
+            prop.value.name === node.name,
         );
         return propertyName(property);
       }
@@ -105,10 +105,10 @@ export function hookCall(source, node) {
     return hookName(info?.name ?? callee.name);
   }
   return (
-    callee.type === "MemberExpression"
-    && callee.object.type === "Identifier"
-    && (componentName(callee.object.name) || importInfo(source, callee.object)?.name === "*")
-    && hookName(propertyName(callee))
+    callee.type === "MemberExpression" &&
+    callee.object.type === "Identifier" &&
+    (componentName(callee.object.name) || importInfo(source, callee.object)?.name === "*") &&
+    hookName(propertyName(callee))
   );
 }
 

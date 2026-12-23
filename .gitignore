@@ -1,4 +1,4 @@
 compiler/
-LICENSE
+.compiler/
 node_modules/
 *.tgz

@@ -516,8 +516,8 @@ function crossingRoots(scope, ctx) {
     if (!inRange(instr.id) || !Array.isArray(instr.effects)) continue;
     // 巻き上げた変数の宣言（StoreContext による初期化）は、巻き上げとして別に扱う
     const ownStore =
-      (instr.value.kind === "StoreContext" || instr.value.kind === "DeclareContext")
-      && instr.value.lvalue?.kind !== "Reassign"
+      (instr.value.kind === "StoreContext" || instr.value.kind === "DeclareContext") &&
+      instr.value.lvalue?.kind !== "Reassign"
         ? instr.value.lvalue?.place?.identifier.id
         : null;
     for (const e of instr.effects) {
@@ -529,11 +529,11 @@ function crossingRoots(scope, ctx) {
         // hook の戻り値（useRef など）が書き換えられうるなら、その hook 自身が単位に入る
         const src = root.sourceId != null ? flow.byLvalue.get(root.sourceId) : null;
         if (
-          !crossed.length
-          && hookDerived.has(root.identifierId)
-          && src
-          && isCall(src)
-          && isHookName(callName(src, names))
+          !crossed.length &&
+          hookDerived.has(root.identifierId) &&
+          src &&
+          isCall(src) &&
+          isHookName(callName(src, names))
         ) {
           crossed = flow.hooks.filter((h) => h.id === src.id);
         }
@@ -588,26 +588,26 @@ function hoistedOf(scope, ctx) {
   const out = [];
   for (const d of instrs) {
     if (
-      !inRange(d)
-      || d.value.kind !== "DeclareContext"
-      || !/^Hoisted/.test(d.value.lvalue?.kind ?? "")
+      !inRange(d) ||
+      d.value.kind !== "DeclareContext" ||
+      !/^Hoisted/.test(d.value.lvalue?.kind ?? "")
     )
       continue;
     const id = d.value.lvalue.place.identifier.id;
     const name = placeName(d.value.lvalue.place);
     const store = instrs.find(
       (j) =>
-        j.value.kind === "StoreContext"
-        && j.value.lvalue?.place?.identifier.id === id
-        && j.id > d.id,
+        j.value.kind === "StoreContext" &&
+        j.value.lvalue?.place?.identifier.id === id &&
+        j.id > d.id,
     );
     if (!name || !store) continue;
     // 宣言より前で、この変数をつかむ closure
     const user = instrs.find(
       (j) =>
-        j.id < store.id
-        && (j.value.kind === "FunctionExpression" || j.value.kind === "ObjectMethod")
-        && (j.value.loweredFunc?.func?.context ?? []).some((c) => c.identifier.id === id),
+        j.id < store.id &&
+        (j.value.kind === "FunctionExpression" || j.value.kind === "ObjectMethod") &&
+        (j.value.loweredFunc?.func?.context ?? []).some((c) => c.identifier.id === id),
     );
     let userName = null;
     let userId = null;
@@ -625,13 +625,13 @@ function hoistedOf(scope, ctx) {
     if (!ctx.flow.hooks.some((h) => h.id > from && h.id < store.id)) continue;
     // その closure を、宣言より後ろに動かせるか（宣言までの間で読まれていない）
     const userMovable =
-      userId != null
-      && !instrs.some(
+      userId != null &&
+      !instrs.some(
         (j) =>
-          j.id > user.id
-          && j.id < store.id
-          && (j.value.kind === "LoadLocal" || j.value.kind === "LoadContext")
-          && j.value.place.identifier.id === userId,
+          j.id > user.id &&
+          j.id < store.id &&
+          (j.value.kind === "LoadLocal" || j.value.kind === "LoadContext") &&
+          j.value.place.identifier.id === userId,
       );
     out.push({
       name,
@@ -817,14 +817,14 @@ function createDetector({ compilerVersion = "unknown" } = {}) {
   function result() {
     // 必要な pass が来たかを確かめる。ただし、どの関数もコンパイルに失敗したとき（失敗の結果が来たとき）は、後ろの pass は来ないので確かめない
     const allFailed =
-      functions.length > 0
-      && functions.every((f) => f.outcome != null && f.outcome !== "CompileSuccess");
+      functions.length > 0 &&
+      functions.every((f) => f.outcome != null && f.outcome !== "CompileSuccess");
     if (functions.length > 0 && !allFailed) {
       const missing = REQUIRED_PASSES.filter((p) => !seenPasses.has(p));
       if (missing.length > 0) {
         throw new Error(
-          `React Compiler ${compilerVersion} から必要な pass が来なかった: ${missing.join(", ")}。`
-            + "この検出器はこの版に対応していない。",
+          `React Compiler ${compilerVersion} から必要な pass が来なかった: ${missing.join(", ")}。` +
+            "この検出器はこの版に対応していない。",
         );
       }
     }
@@ -872,9 +872,9 @@ function formatFinding(f) {
     unit = `${start} から ${end} までを`;
   }
   return (
-    `${vals} が毎 render 計算されます。`
-    + `React Compiler は ${unit}1つの単位としてキャッシュしようとしましたが、`
-    + `単位の中に hook（${hooks}）があるため、単位ごとキャッシュをやめました。${note}`
+    `${vals} が毎 render 計算されます。` +
+    `React Compiler は ${unit}1つの単位としてキャッシュしようとしましたが、` +
+    `単位の中に hook（${hooks}）があるため、単位ごとキャッシュをやめました。${note}`
   );
 }
 

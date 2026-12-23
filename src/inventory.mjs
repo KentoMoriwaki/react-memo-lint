@@ -17,8 +17,8 @@ export function sourceFiles({ root, directories }, { includeModuleScripts = fals
 
 function isFunction(node) {
   return (
-    node
-    && (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node))
+    node &&
+    (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node))
   );
 }
 
@@ -30,11 +30,11 @@ function nameOf(node) {
 
 function unwrap(node) {
   while (
-    node
-    && (ts.isParenthesizedExpression(node)
-      || ts.isAsExpression(node)
-      || ts.isSatisfiesExpression(node)
-      || ts.isNonNullExpression(node))
+    node &&
+    (ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isSatisfiesExpression(node) ||
+      ts.isNonNullExpression(node))
   ) {
     node = node.expression;
   }
@@ -46,9 +46,9 @@ function functionName(node) {
   const parent = node.parent;
   if (ts.isVariableDeclaration(parent)) return nameOf(parent.name);
   if (
-    ts.isCallExpression(parent)
-    && parent.arguments[0] === node
-    && ["memo", "forwardRef"].includes(nameOf(parent.expression))
+    ts.isCallExpression(parent) &&
+    parent.arguments[0] === node &&
+    ["memo", "forwardRef"].includes(nameOf(parent.expression))
   ) {
     if (ts.isVariableDeclaration(parent.parent)) return nameOf(parent.parent.name);
   }
@@ -70,8 +70,8 @@ export function collectTargets(files, programs) {
     // whereas TypeScript includes those modifiers in the declaration range.
     const startPosition = ts.isFunctionDeclaration(fn)
       ? ((
-          fn.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)
-          ?? fn.getChildren(sf).find((child) => child.kind === ts.SyntaxKind.FunctionKeyword)
+          fn.modifiers?.find((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword) ??
+          fn.getChildren(sf).find((child) => child.kind === ts.SyntaxKind.FunctionKeyword)
         )?.getStart(sf) ?? fn.getStart(sf))
       : fn.getStart(sf);
     const start = sf.getLineAndCharacterOfPosition(startPosition);
@@ -100,9 +100,9 @@ export function collectTargets(files, programs) {
       for (const declaration of symbol.declarations ?? []) {
         if (isFunction(declaration)) return declaration;
         if (
-          ((ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration))
-            && declaration.initializer)
-          || ts.isExportAssignment(declaration)
+          ((ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
+            declaration.initializer) ||
+          ts.isExportAssignment(declaration)
         ) {
           const init = unwrap(declaration.initializer ?? declaration.expression);
           if (isFunction(init)) return init;
@@ -111,9 +111,9 @@ export function collectTargets(files, programs) {
             if (resolved) return resolved;
           }
           if (
-            ts.isCallExpression(init)
-            && ["memo", "forwardRef"].includes(nameOf(init.expression))
-            && init.arguments[0]
+            ts.isCallExpression(init) &&
+            ["memo", "forwardRef"].includes(nameOf(init.expression)) &&
+            init.arguments[0]
           ) {
             const inner = unwrap(init.arguments[0]);
             if (isFunction(inner)) return inner;
@@ -131,18 +131,16 @@ export function collectTargets(files, programs) {
       if (isFunction(node) && node.body) {
         const name = functionName(node);
         const component =
-          componentName(name)
-          || (ts.isExportAssignment(node.parent) && node.parent.expression === node)
-          || (ts.isFunctionDeclaration(node)
-            && node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+          componentName(name) ||
+          (ts.isExportAssignment(node.parent) && node.parent.expression === node) ||
+          (ts.isFunctionDeclaration(node) &&
+            node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
         let reactLike = false;
         function scan(child) {
           if (isFunction(child)) return;
           if (
-            component
-            && (ts.isJsxElement(child)
-              || ts.isJsxSelfClosingElement(child)
-              || ts.isJsxFragment(child))
+            component &&
+            (ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child) || ts.isJsxFragment(child))
           )
             reactLike = true;
           if (ts.isCallExpression(child)) {
@@ -151,9 +149,9 @@ export function collectTargets(files, programs) {
             const resolved = symbol?.name;
             // Connect's server.middlewares.use registers a Vite middleware, not a React hook.
             const middleware =
-              resolved === "use"
-              && ts.isPropertyAccessExpression(child.expression)
-              && symbol.declarations?.some((d) =>
+              resolved === "use" &&
+              ts.isPropertyAccessExpression(child.expression) &&
+              symbol.declarations?.some((d) =>
                 /[/\\]node_modules[/\\]vite[/\\]/.test(d.getSourceFile().fileName),
               );
             const testAPI = symbol?.declarations?.some((declaration) =>
@@ -162,8 +160,8 @@ export function collectTargets(files, programs) {
               ),
             );
             if (
-              (!middleware && !testAPI && (hookName(called) || hookName(resolved)))
-              || (component && (called === "createElement" || resolved === "createElement"))
+              (!middleware && !testAPI && (hookName(called) || hookName(resolved))) ||
+              (component && (called === "createElement" || resolved === "createElement"))
             )
               reactLike = true;
           }
@@ -215,8 +213,8 @@ function readConfig(path) {
 export function configFor(project, file) {
   const candidates = project.tsconfig.map(readConfig);
   return (
-    candidates.find(({ fileNames }) => fileNames.includes(file))
-    ?? candidates
+    candidates.find(({ fileNames }) => fileNames.includes(file)) ??
+    candidates
       .filter(({ path }) => file.startsWith(dirname(path) + "/"))
       .sort((a, b) => b.path.length - a.path.length)[0]
   );

@@ -337,8 +337,8 @@ function hoistedFunctionUses(fnPath) {
     if (top.isVariableDeclaration() && top.node.declarations.length === 1) {
       const d = top.node.declarations[0];
       if (
-        d.id.type === "Identifier"
-        && (d.init?.type === "ArrowFunctionExpression" || d.init?.type === "FunctionExpression")
+        d.id.type === "Identifier" &&
+        (d.init?.type === "ArrowFunctionExpression" || d.init?.type === "FunctionExpression")
       ) {
         user = d.id.name;
         const refs = top.scope.getBinding(user)?.referencePaths ?? [];
@@ -387,8 +387,8 @@ function compileFinding(out, fnPath) {
       };
   }
   if (
-    out.category === "PreserveManualMemo"
-    || /memoization could not be preserved/i.test(`${out.reason} ${msg}`)
+    out.category === "PreserveManualMemo" ||
+    /memoization could not be preserved/i.test(`${out.reason} ${msg}`)
   ) {
     return {
       kind: "memo-not-preserved",
@@ -472,8 +472,8 @@ function compileFinding(out, fnPath) {
     };
   }
   if (
-    containsNode(fnPath, ["TryStatement"])
-    && /optional|try|value block/i.test(`${out.reason} ${msg}`)
+    containsNode(fnPath, ["TryStatement"]) &&
+    /optional|try|value block/i.test(`${out.reason} ${msg}`)
   ) {
     return {
       kind: "unsupported-syntax",
@@ -495,8 +495,8 @@ function functionName(p) {
     if (parent.isVariableDeclarator() && parent.node.id.type === "Identifier")
       return parent.node.id.name;
     if (
-      parent.isCallExpression()
-      && WRAPPERS.has(parent.node.callee.name ?? parent.node.callee.property?.name)
+      parent.isCallExpression() &&
+      WRAPPERS.has(parent.node.callee.name ?? parent.node.callee.property?.name)
     ) {
       cur = parent;
       continue;
@@ -510,16 +510,16 @@ function functionName(p) {
 function selectionPosition(p) {
   let cur = p;
   while (
-    cur.parentPath?.isCallExpression()
-    && WRAPPERS.has(cur.parentPath.node.callee.name ?? cur.parentPath.node.callee.property?.name)
+    cur.parentPath?.isCallExpression() &&
+    WRAPPERS.has(cur.parentPath.node.callee.name ?? cur.parentPath.node.callee.property?.name)
   )
     cur = cur.parentPath;
   const parent = cur.parentPath;
   if (!parent) return "other";
   if (
-    parent.isProgram()
-    || parent.isExportNamedDeclaration()
-    || parent.isExportDefaultDeclaration()
+    parent.isProgram() ||
+    parent.isExportNamedDeclaration() ||
+    parent.isExportDefaultDeclaration()
   )
     return "top";
   if (parent.isVariableDeclarator()) {
@@ -634,9 +634,9 @@ function lifetimeMemo(call) {
   }
   if (!ret?.node) return null;
   while (
-    ret.isTSAsExpression?.()
-    || ret.isParenthesizedExpression?.()
-    || ret.isTSNonNullExpression?.()
+    ret.isTSAsExpression?.() ||
+    ret.isParenthesizedExpression?.() ||
+    ret.isTSNonNullExpression?.()
   )
     ret = ret.get("expression");
   const rootId = (e) =>
@@ -723,10 +723,10 @@ function analyzeFile(
         : { kind: "local", name: c.name };
     }
     if (
-      c.type === "MemberExpression"
-      && !c.computed
-      && c.object.type === "Identifier"
-      && c.property.type === "Identifier"
+      c.type === "MemberExpression" &&
+      !c.computed &&
+      c.object.type === "Identifier" &&
+      c.property.type === "Identifier"
     ) {
       const imp = imports.get(c.object.name);
       if (imp && imp.imported === "*")
@@ -778,10 +778,10 @@ function analyzeFile(
         for (const r of refs) {
           const rp = r.parentPath;
           const ok =
-            (rp.isMemberExpression() && rp.node.object === r.node)
-            || (rp.isVariableDeclarator()
-              && rp.node.init === r.node
-              && rp.node.id.type !== "Identifier");
+            (rp.isMemberExpression() && rp.node.object === r.node) ||
+            (rp.isVariableDeclarator() &&
+              rp.node.init === r.node &&
+              rp.node.id.type !== "Identifier");
           if (!ok) return { wholeAt: r.node };
         }
         return "properties";
@@ -816,17 +816,17 @@ function analyzeFile(
       CallExpression(call) {
         const callee = calleeOf(call);
         if (
-          !callee
-          || callee.kind !== "react"
-          || callee.name !== "memo"
-          || call.node.arguments.length < 2
+          !callee ||
+          callee.kind !== "react" ||
+          callee.name !== "memo" ||
+          call.node.arguments.length < 2
         )
           return;
         const cmp = call.node.arguments[1];
         if (
-          (cmp.type === "Identifier" && cmp.name === "undefined")
-          || cmp.type === "NullLiteral"
-          || (cmp.type === "UnaryExpression" && cmp.operator === "void")
+          (cmp.type === "Identifier" && cmp.name === "undefined") ||
+          cmp.type === "NullLiteral" ||
+          (cmp.type === "UnaryExpression" && cmp.operator === "void")
         )
           return;
         const l = call.node.loc?.start;
@@ -850,10 +850,10 @@ function analyzeFile(
       const position = selectionPosition(fnPath);
       const ownName = functionName(fnPath) ?? objectKeyName(fnPath);
       const anonymousDefault =
-        !ownName
-        && position === "top"
-        && (fnPath.parentPath.isExportDefaultDeclaration()
-          || fnPath.parentPath.parentPath?.isExportDefaultDeclaration());
+        !ownName &&
+        position === "top" &&
+        (fnPath.parentPath.isExportDefaultDeclaration() ||
+          fnPath.parentPath.parentPath?.isExportDefaultDeclaration());
       if (!anonymousDefault && !isHookName(ownName) && !isComponentName(ownName)) return;
       const name = ownName ?? "(anonymous)";
       const isHook = isHookName(name);
@@ -896,9 +896,9 @@ function analyzeFile(
         // Compiler の対象に選ばれない位置にある component / hook
         const wrapper =
           position === "call"
-            ? (fnPath.parentPath.node.callee?.name
-              ?? fnPath.parentPath.node.callee?.property?.name
-              ?? null)
+            ? (fnPath.parentPath.node.callee?.name ??
+              fnPath.parentPath.node.callee?.property?.name ??
+              null)
             : null;
         const where = anonymousDefault
           ? "default export の名前のない関数"
@@ -986,9 +986,9 @@ function analyzeFile(
                 )
               : null;
           if (
-            rule === "properties-only"
-            && (used === "none" || used === "properties")
-            && compiledWhole
+            rule === "properties-only" &&
+            (used === "none" || used === "properties") &&
+            compiledWhole
           ) {
             const stable = Object.entries(c.props)
               .filter(([, v]) => v.returns !== "unstable")
@@ -1077,10 +1077,10 @@ function analyzeFile(
           .get("properties")
           .find(
             (p) =>
-              p.isObjectProperty()
-              && !p.node.computed
-              && ((p.node.key.type === "Identifier" && p.node.key.name === key)
-                || (p.node.key.type === "StringLiteral" && p.node.key.value === key)),
+              p.isObjectProperty() &&
+              !p.node.computed &&
+              ((p.node.key.type === "Identifier" && p.node.key.name === key) ||
+                (p.node.key.type === "StringLiteral" && p.node.key.value === key)),
           );
         if (!prop) return null;
         value = prop.get("value");
@@ -1139,9 +1139,9 @@ function createMemoLint({
       const key = `${path.resolve(filename)}#${event.fnLoc.start.line}:${event.fnLoc.start.column}`;
       if (event.kind === "CompileSuccess") outcomes.set(key, { kind: "success" });
       else if (
-        event.kind === "CompileError"
-        || event.kind === "PipelineError"
-        || event.kind === "CompileUnexpectedThrow"
+        event.kind === "CompileError" ||
+        event.kind === "PipelineError" ||
+        event.kind === "CompileUnexpectedThrow"
       ) {
         const d = event.detail?.options ?? event.detail ?? {};
         const err = (d.details ?? []).find((x) => x.kind === "error");
