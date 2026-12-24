@@ -84,14 +84,14 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
 
-| 旧名                   | 新名                                                                               |
-| ---------------------- | ---------------------------------------------------------------------------------- |
-| `compile`              | `require-compilation`                                                              |
-| `dropped-memo`         | `no-dropped-memoization`                                                           |
-| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-result`（入力の検査） |
-| `no-contract`          | `require-hook-contract`（警告）                                                    |
-| `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                        |
-| `manual-memo`          | `no-manual-memoization` に統合                                                     |
+| 旧名                   | 新名                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------ |
+| `compile`              | `require-compilation`（未選択）、`no-bailout`（コンパイル断念）、`no-compiler-opt-out`（明示的な除外） |
+| `dropped-memo`         | `no-dropped-memoization`                                                                               |
+| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-result`（入力の検査）                     |
+| `no-contract`          | `require-hook-contract`（警告）                                                                        |
+| `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                                            |
+| `manual-memo`          | `no-manual-memoization` に統合                                                                         |
 
 ## 開発
 

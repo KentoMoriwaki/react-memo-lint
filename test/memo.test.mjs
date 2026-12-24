@@ -62,10 +62,8 @@ const expected = {
   },
   "compile.tsx": {
     useVisibleBefore: ["require-compilation/hook-not-compiled"],
-    useCountBefore: ["require-compilation/opted-out"],
-    ListBefore: ["require-compilation/frozen-value-mutated"],
-    useNoForgetBefore: ["require-compilation/opted-out"],
-    HoistedRefBefore: ["require-compilation/used-before-declaration"],
+    ListBefore: ["no-bailout/frozen-value-mutated"],
+    HoistedRefBefore: ["no-bailout/used-before-declaration"],
   },
   "selection.tsx": {
     Waiting: ["require-compilation/not-selected"],
@@ -76,12 +74,10 @@ const expected = {
   },
   "selection-after.tsx": {},
   "manual-memo.tsx": {
-    ExtraBefore: ["require-compilation/memo-extra-dependency"],
-    MissingBefore: ["require-compilation/memo-missing-dependency"],
+    ExtraBefore: ["no-bailout/memo-extra-dependency"],
+    MissingBefore: ["no-bailout/memo-missing-dependency"],
   },
-  "compile-optout.tsx": {
-    "(file)": ["require-compilation/opted-out"],
-  },
+  "compile-optout.tsx": {},
   "hook-result.tsx": {
     LaneBefore: ["require-hook-destructuring/destructure-result"],
     StateBefore: ["require-hook-destructuring/destructure-result"],
@@ -93,13 +89,13 @@ const expected = {
     ToastCase: ["require-hook-contract/library-hook"],
   },
   "limits.tsx": {
-    L01Table: ["require-compilation/incompatible-library"],
-    L02Virtual: ["require-compilation/incompatible-library"],
-    L03FormWatch: ["require-compilation/incompatible-library"],
-    L17PassRefToFn: ["require-compilation/ref-passed-to-function"],
-    L44bChildWritesRefPropNoSuffix: ["require-compilation/unrecognized-ref"],
-    L08Getter: ["require-compilation/unsupported-syntax"],
-    L11LocalClass: ["require-compilation/unsupported-syntax"],
+    L01Table: ["no-bailout/incompatible-library"],
+    L02Virtual: ["no-bailout/incompatible-library"],
+    L03FormWatch: ["no-bailout/incompatible-library"],
+    L17PassRefToFn: ["no-bailout/ref-passed-to-function"],
+    L44bChildWritesRefPropNoSuffix: ["no-bailout/unrecognized-ref"],
+    L08Getter: ["no-bailout/unsupported-syntax"],
+    L11LocalClass: ["no-bailout/unsupported-syntax"],
     L15UseInLoop: ["no-dropped-memoization/use-in-loop"],
   },
   "limits-after.tsx": {},
@@ -111,12 +107,20 @@ const sources = Object.fromEntries(
     readFileSync(new URL(`fixtures/${name}.txt`, import.meta.url), "utf8"),
   ]),
 );
+const optOuts = {
+  "compile.tsx": ["useCountBefore", "useNoForgetBefore"],
+  "compile-optout.tsx": ["OptOutFile"],
+};
 const compiled = new Map();
 function lint() {
   const linter = memoLint.createMemoLint({ babel, contracts });
   for (const [name, source] of Object.entries(sources)) {
     const { events } = compileSource(`/${name}`, source, { memoIr: true });
     replay(`/${name}`, events, linter.logger);
+    assert.deepEqual(
+      events.filter((e) => e.kind === "CompileSkip").map((e) => e.fnName),
+      optOuts[name] ?? [],
+    );
     compiled.set(
       name,
       new Set(events.filter((e) => e.kind === "CompileSuccess").map((e) => e.fnName)),
@@ -136,15 +140,15 @@ function lint() {
 const findings = lint();
 
 for (const [name, functions] of Object.entries(expected)) {
-  test(`${name}: every function is reported as expected or compiles cleanly`, () => {
+  test(`${name}: every function is reported as expected, opts out or compiles cleanly`, () => {
     const actual = {};
     for (const f of findings.filter((f) => basename(f.file) === name))
       (actual[f.function ?? "(anonymous)"] ??= []).push(`${f.rule}/${f.kind}`);
     for (const kinds of [...Object.values(actual), ...Object.values(functions)]) kinds.sort();
     assert.deepEqual(actual, functions);
-    if (functions["(file)"]) return;
     for (const [, fn] of sources[name].matchAll(/^(?:export )?function ((?:use|[A-Z])\w*)\(/gm))
-      if (!functions[fn]) assert.ok(compiled.get(name).has(fn), `${fn} was not compiled`);
+      if (!functions[fn] && !optOuts[name]?.includes(fn))
+        assert.ok(compiled.get(name).has(fn), `${fn} was not compiled`);
   });
 }
 
@@ -174,6 +178,33 @@ test("the guide covers every public memo rule and its causes", () => {
   }
 });
 
+test("a bailout still reports the Compiler reason without a matching AST function or diagnostic", () => {
+  const lint = memoLint.createMemoLint({ babel });
+  const file = "/helper.tsx";
+  const start = { line: 1, column: 18 };
+  replay(
+    file,
+    [
+      {
+        kind: "PipelineError",
+        fnLoc: { start },
+        fnName: "helper",
+        data: "Unknown Compiler limitation",
+      },
+    ],
+    lint.logger,
+  );
+  const { findings } = lint.result({
+    files: [file],
+    astFor: () => babel.parseSync("function helper() {}", { babelrc: false, configFile: false }),
+  });
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].rule, "no-bailout");
+  assert.equal(findings[0].kind, "compiler-error");
+  assert.deepEqual(findings[0].loc, start);
+  assert.match(findings[0].message, /helper.*Unknown Compiler limitation/);
+});
+
 test("a compiled function without its snapshot is an error, not a clean result", () => {
   const { events } = compileSource("/a.tsx", "export const A = () => <p />;", { memoIr: true });
   const { logger } = memoLint.createMemoLint({ babel });
@@ -194,6 +225,17 @@ test("Oxlint reports the same findings at the same places", () => {
   assert.match(first.message, /`files` の入力は cards、entries/);
   assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
   assert.match(first.message, /hook の後に移してください/);
+  assert.deepEqual(
+    reports
+      .filter((m) => m.rule === "no-compiler-opt-out")
+      .map((m) => [m.file, m.line])
+      .sort(order),
+    [
+      ["compile-optout.tsx", 1],
+      ["compile.tsx", 17],
+      ["compile.tsx", 40],
+    ],
+  );
   const manual = reports.filter((m) => m.rule === "no-manual-memoization");
   assert.deepEqual(
     manual.map((m) => m.line).sort((a, b) => a - b),

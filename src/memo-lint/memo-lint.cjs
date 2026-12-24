@@ -9,10 +9,10 @@
  * - 判定は関数ごとに閉じる。関数ごとに「入力が安定なら返り値も安定」を徹底すれば、全体も安定する。
  *
  * ルール（rule / kind）
- *   require-compilation   コンパイルされていない、コンパイルに失敗した
+ *   require-compilation   Compiler の対象に選ばれていない
  *     hook-not-compiled     中で hook を呼ばない hook が、対象になっていない
  *     not-selected          Compiler が対象に選ばない位置の component / hook
- *     opted-out             "use no memo" / "use no forget"
+ *   no-bailout            Compiler が関数のコンパイルを断念した
  *     incompatible-library  中で値を書き換える作りのライブラリ
  *     ref-passed-to-function, ref-in-render, unrecognized-ref, frozen-value-mutated,
  *     unsupported-syntax, used-before-declaration, memo-extra-dependency, memo-missing-dependency,
@@ -79,10 +79,8 @@ const REACT_CONTRACTS = {
 
 /** Oxlint のルール名と、原因の判定に使う内部の種類。 */
 const RULES = {
-  "require-compilation": [
-    "hook-not-compiled",
-    "not-selected",
-    "opted-out",
+  "require-compilation": ["hook-not-compiled", "not-selected"],
+  "no-bailout": [
     "incompatible-library",
     "ref-passed-to-function",
     "ref-in-render",
@@ -294,7 +292,7 @@ function droppedMemoFindings(f, { inLoop = () => false } = {}) {
   ];
 }
 
-/* ------------------------------------------------------------------ compile の直し方 */
+/* ------------------------------------------------------------------ no-bailout の原因 */
 
 const containsNode = (fnPath, types) => {
   let found = false;
@@ -430,7 +428,7 @@ function compileFinding(out, fnPath) {
       detail: "object の getter / setter を使っています。Compiler はこれを扱えません。",
     };
   }
-  if (/hoisted function references/i.test(out.reason)) {
+  if (fnPath && /hoisted function references/i.test(out.reason)) {
     const uses = hoistedFunctionUses(fnPath);
     if (uses.length) {
       const u = uses[0];
@@ -461,7 +459,10 @@ function compileFinding(out, fnPath) {
       detail: `${v ? `\`${v}\`` : "変数"} を、宣言より前で使っています。`,
     };
   }
-  if (/class/i.test(out.reason) || containsNode(fnPath, ["ClassDeclaration", "ClassExpression"])) {
+  if (
+    /class/i.test(out.reason) ||
+    (fnPath && containsNode(fnPath, ["ClassDeclaration", "ClassExpression"]))
+  ) {
     return {
       kind: "unsupported-syntax",
       facts: { syntax: "class-in-function" },
@@ -469,6 +470,7 @@ function compileFinding(out, fnPath) {
     };
   }
   if (
+    fnPath &&
     containsNode(fnPath, ["TryStatement"]) &&
     /optional|try|value block/i.test(`${out.reason} ${msg}`)
   ) {
@@ -634,20 +636,8 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     }
   }
   const reportedNoContract = new Set();
-  const fileDirective = (ast.program.directives ?? []).find((x) => OPT_OUT.has(x.value.value));
-  const fileOptOut = fileDirective?.value.value ?? null;
-  if (fileOptOut) {
-    const l = fileDirective.loc.start;
-    findings.push({
-      rule: "require-compilation",
-      kind: "opted-out",
-      file,
-      loc: { line: l.line, column: l.column },
-      function: "(file)",
-      facts: { directive: fileOptOut, scope: "file" },
-      message: `ファイルの先頭の "${fileOptOut}" で、このファイルの関数がすべて Compiler の対象から外されています。`,
-    });
-  }
+  const fileOptOut = ast.program.directives.some((x) => OPT_OUT.has(x.value.value));
+  const failedFunctions = new Map();
 
   const calleeOf = (call) => {
     const c = call.node.callee;
@@ -726,6 +716,9 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
   babel.traverse(ast, {
     Function(fnPath) {
+      const key = locKey(fnPath.node.loc?.start);
+      const out = outcomes.get(key);
+      if (out?.kind === "error") failedFunctions.set(key, fnPath);
       if (!isTopLevel(fnPath)) return;
       const position = selectionPosition(fnPath);
       const ownName = functionName(fnPath) ?? objectKeyName(fnPath);
@@ -741,38 +734,9 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
         ? { line: fnPath.node.loc.start.line, column: fnPath.node.loc.start.column }
         : null;
 
-      // compile
-      const out = outcomes.get(`${file}#${locKey(loc)}`);
-      const optOut = optOutOf(fnPath.node);
-      if (optOut) {
-        findings.push({
-          rule: "require-compilation",
-          kind: "opted-out",
-          file,
-          loc,
-          function: name,
-          facts: { directive: optOut, scope: "function" },
-          message: `\`${name}\` は "${optOut}" で Compiler の対象から外されています。`,
-        });
-      } else if (fileOptOut) {
-        // ファイルごと外されている（ファイルの先頭で報告する）
-      } else if (out?.kind === "error") {
-        const { kind, detail, facts } = compileFinding(out, fnPath);
-        findings.push({
-          rule: "require-compilation",
-          kind,
-          file,
-          loc: out.loc ?? loc,
-          function: name,
-          facts: {
-            ...facts,
-            reason: out.reason,
-            compilerMessage: out.message ?? null,
-            hint: out.hint ?? null,
-          },
-          message: `\`${name}\` のコンパイルに失敗しました（${out.reason}${out.message && out.message !== out.reason ? `: ${out.message}` : ""}${out.hint ? `。${out.hint}` : ""}）。${detail}`,
-        });
-      } else if (!out && (position !== "top" || anonymousDefault) && rendersOrUsesHooks(fnPath)) {
+      // 明示的な除外は no-compiler-opt-out がディレクティブの位置で報告する。
+      const unselected = !out && !fileOptOut && !optOutOf(fnPath.node);
+      if (unselected && (position !== "top" || anonymousDefault) && rendersOrUsesHooks(fnPath)) {
         // Compiler の対象に選ばれない位置にある component / hook
         const wrapper =
           position === "call"
@@ -798,7 +762,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
             ? "default export の名前のない関数は、Compiler の対象に選ばれていません。中の値は、毎 render 作り直されます。"
             : `\`${name}\` は Compiler の対象に選ばれていません（${where}は、名前が component や hook の形でも対象になりません）。中の値は、毎 render 作り直されます。`,
         });
-      } else if (!out && isHook && position === "top") {
+      } else if (unselected && isHook && position === "top") {
         findings.push({
           rule: "require-compilation",
           kind: "hook-not-compiled",
@@ -882,6 +846,30 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       });
     },
   });
+
+  // bailout の判定は Compiler の結果だけを使う。AST は関数名と原因の説明を補うために使う。
+  for (const [key, out] of outcomes) {
+    if (out.kind !== "error") continue;
+    const fnPath = failedFunctions.get(key);
+    const name =
+      (fnPath && (functionName(fnPath) ?? objectKeyName(fnPath))) ?? out.fnName ?? "(anonymous)";
+    const { kind, detail, facts } = compileFinding(out, fnPath);
+    findings.push({
+      rule: "no-bailout",
+      kind,
+      file,
+      loc: out.loc ?? out.start,
+      function: name,
+      facts: {
+        ...facts,
+        reason: out.reason,
+        compilerMessage: out.message ?? null,
+        hint: out.hint ?? null,
+      },
+      message: `\`${name}\` のコンパイルに失敗しました（${out.reason}${out.message && out.message !== out.reason ? `: ${out.message}` : ""}${out.hint ? `。${out.hint}` : ""}）。${detail}`,
+    });
+  }
+
   // JSX で component として使っている関数（<Foo />、<views.waiting />）の参照先が、コンパイルされていないか
   const reported = new Set(
     findings.filter((f) => f.kind === "not-selected").map((f) => `${f.loc?.line}:${f.loc?.column}`),
@@ -940,7 +928,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       const l = fn.node.loc?.start;
       const key = l && `${l.line}:${l.column}`;
       if (!key || reported.has(key)) return;
-      if (outcomes.get(`${file}#${l.line}:${l.column}`) || optOutOf(fn.node) || fileOptOut) return;
+      if (outcomes.has(key) || optOutOf(fn.node) || fileOptOut) return;
       // JSX も hook もない関数（`() => null` など）は、どこに置いても Compiler の対象にならない（メモ化するものがない）
       if (!rendersOrUsesHooks(fn)) return;
       reported.add(key);
@@ -963,13 +951,18 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
 function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion } = {}) {
   const detector = createDetector({ compilerVersion });
-  const outcomes = new Map(); // `${file}#${line}:${col}` → {kind: 'success'|'error', reason}
+  const outcomesByFile = new Map();
   const logger = {
     logEvent(filename, event) {
       detector.logger.logEvent(filename, event);
       if (!event.fnLoc?.start) return;
-      const key = `${path.resolve(filename)}#${event.fnLoc.start.line}:${event.fnLoc.start.column}`;
+      const file = path.resolve(filename);
+      if (!outcomesByFile.has(file)) outcomesByFile.set(file, new Map());
+      const outcomes = outcomesByFile.get(file);
+      const { line, column } = event.fnLoc.start;
+      const key = locKey(event.fnLoc.start);
       if (event.kind === "CompileSuccess") outcomes.set(key, { kind: "success" });
+      else if (event.kind === "CompileSkip") outcomes.set(key, { kind: "skip" });
       else if (
         event.kind === "CompileError" ||
         event.kind === "PipelineError" ||
@@ -984,6 +977,8 @@ function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion }
         if (prev?.kind !== "success" && !(prev?.kind === "error" && prev.fromDiagnostic)) {
           outcomes.set(key, {
             kind: "error",
+            start: { line, column },
+            fnName: event.fnName,
             fromDiagnostic: event.kind === "CompileError",
             category: d.category ?? null,
             reason: d.reason ?? event.data ?? event.kind,
@@ -1025,6 +1020,7 @@ function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion }
     }
     if (!files.length) return { findings };
     for (const file of files.map((f) => path.resolve(f))) {
+      const outcomes = outcomesByFile.get(file) ?? new Map();
       findings.push(...analyzeFile(babel, file, astFor(file), { contracts, aliases, outcomes }));
     }
     findings.sort(

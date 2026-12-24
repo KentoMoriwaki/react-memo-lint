@@ -51,6 +51,7 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
       "no-manual-memoization",
       "no-unstable-jsx-map-props",
       "require-compilation",
+      "no-bailout",
       "exhaustive-deps",
     ]) {
       assert.equal(preset["react-memo/" + name], "error");
@@ -206,6 +207,26 @@ test("suppressions of React rules are found in both directive syntaxes", () => {
   assert.ok(!suppressesReact(" oxlint-disable no-console"));
 });
 
+test("bailouts and official diagnostics can be enabled independently", () => {
+  const files = {
+    "app.tsx": "export function App({obj}) { obj.x = 1; return <p>{obj.x}</p>; }",
+    "helper.tsx": 'function lower(props) { "use memo"; props.x = 1; return <p>{props.x}</p>; }',
+  };
+  for (const disabled of [null, "immutability", "no-bailout"]) {
+    const rules = disabled ? { ["react-memo/" + disabled]: "off" } : {};
+    const reports = oxlint(files, {}, rules);
+    for (const file of Object.keys(files)) {
+      assert.deepEqual(
+        reports
+          .filter((m) => m.file === file)
+          .map((m) => m.rule)
+          .sort(),
+        ["immutability", "no-bailout"].filter((rule) => rule !== disabled),
+      );
+    }
+  }
+});
+
 test("lint and build agree on representative code", () => {
   const cases = [
     [
@@ -221,7 +242,7 @@ test("lint and build agree on representative code", () => {
     [
       "import {useCallback} from 'react'; export function Ref({resetKey}: {resetKey: string}) { const ref = useCallback((node: HTMLDivElement | null) => node?.scrollIntoView(), [resetKey]); return <div ref={ref}/>; }",
       "failure",
-      "require-compilation",
+      "no-bailout",
     ],
     ["export function Search(){ 'use no memo'; return <div/>; }", "skip", "no-compiler-opt-out"],
     [

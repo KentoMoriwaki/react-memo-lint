@@ -7,7 +7,8 @@ Oxlint に表示されたルール名で下の表を引く。例えば `react-me
 | ルール                                                            | 調べること                                       |
 | ----------------------------------------------------------------- | ------------------------------------------------ |
 | [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因          |
-| [require-compilation](#require-compilation)                       | コンパイルの失敗・除外・未選択                   |
+| [require-compilation](#require-compilation)                       | コンパイル対象に選ばれなかった関数               |
+| [no-bailout](#no-bailout)                                         | Compiler が関数のコンパイルを断念した原因        |
 | [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入     |
 | [no-unstable-hook-result](#no-unstable-hook-result)               | 不安定な戻り値をほかの hook の入力にしていないか |
 | [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                         |
@@ -98,11 +99,9 @@ lint が原因を特定できていない。報告と対象関数のコードを
 
 診断に出た関数の宣言位置を確認する。コンポーネントは大文字、hook は `use` で始まる名前を付け、モジュール直下で宣言する。オブジェクトのプロパティやラッパーには宣言した関数を渡す。匿名の default export にも名前を付ける。
 
-<a id="opted-out"></a>
+## no-bailout
 
-### ディレクティブによる除外
-
-ファイルや関数の `"use no memo"`、`"use no forget"` を外し、現れた診断を直す。
+Compiler が対象に選んだ関数のコンパイルを断念すると報告する。例えば props を書き換えると、公式の `immutability` が書き換えを指摘し、`no-bailout` がそのために関数のコンパイルを断念したことを伝える。両ルールは独立しており、片方を無効にしてももう片方は有効なまま。
 
 <a id="incompatible-library"></a>
 
@@ -257,7 +256,7 @@ return <Counter count={count} />;
 
 ## no-compiler-opt-out
 
-`"use no memo"` と `"use no forget"` を削除し、コンパイル失敗の原因を直す。
+ファイルや関数の先頭にある `"use no memo"` と `"use no forget"` を削除し、コンパイル失敗の原因を直す。
 
 ## no-lint-suppression
 
