@@ -1,0 +1,127 @@
+import {
+  hookName,
+  isFunction,
+  propertyName,
+  reactNamespace,
+  reactReference,
+  unwrap,
+  walk,
+} from "./ast.mjs";
+
+const manual = new Set(["useMemo", "useCallback", "memo"]);
+
+function moduleBinding(source, id) {
+  for (let scope = source.getScope(id); scope; scope = scope.upper) {
+    if (scope.set.get(id.name)?.defs.length)
+      return scope.type === "module" || scope.type === "global";
+  }
+  return undefined;
+}
+
+// A memo with fixed dependencies may be keeping an instance alive for the
+// entire mount. Distinguish imported factories from globals such as Math.max.
+function lifetimeInitializer(source, call) {
+  const [init, deps] = call.arguments.map(unwrap);
+  if (!isFunction(init) || deps?.type !== "ArrayExpression") return;
+  function constant(expr) {
+    const node = unwrap(expr);
+    if (node?.type === "Literal") return true;
+    if (node?.type === "Identifier") return moduleBinding(source, node) !== false;
+    return node?.type === "MemberExpression" && !node.computed && constant(node.object);
+  }
+  if (!deps.elements.every(constant)) return;
+  let value = init.body;
+  if (value.type === "BlockStatement") {
+    let returned;
+    walk(
+      source,
+      value,
+      (node) => {
+        if (node.type === "ReturnStatement") returned ??= node.argument;
+      },
+      true,
+    );
+    value = returned;
+  }
+  value = unwrap(value);
+  if (value?.type === "NewExpression") return value.callee;
+  if (value?.type !== "CallExpression") return;
+  let root = unwrap(value.callee);
+  if (hookName(root.type === "Identifier" ? root.name : propertyName(root))) return;
+  while (root.type === "MemberExpression") root = unwrap(root.object);
+  if (root.type === "Identifier" && moduleBinding(source, root)) return value.callee;
+}
+
+function hasComparator(call) {
+  const cmp = unwrap(call.arguments[1]);
+  if (!cmp || (cmp.type === "Literal" && cmp.value === null)) return false;
+  if (cmp.type === "Identifier" && cmp.name === "undefined") return false;
+  return !(cmp.type === "UnaryExpression" && cmp.operator === "void");
+}
+
+export const noManualMemoization = {
+  meta: {
+    type: "problem",
+    schema: [],
+    messages: {
+      violation: "React の `{{name}}` を外し、メモ化は React Compiler に任せてください。",
+      lifetime:
+        "`useMemo` のキャッシュが破棄されると、`{{factory}}` で作った値も作り直されます。マウント中保持する値は `useState` の初期化関数で作ってください。",
+      comparator:
+        "`React.memo` に独自の比較関数があります。再描画の条件が変わる可能性があるため、どの props をどう比較しているか確認してから `memo` を外してください。",
+    },
+  },
+  create(context) {
+    const source = context.sourceCode;
+    const references = new Map();
+    const called = new Set();
+    function remember(node, name) {
+      if (manual.has(name)) references.set(node, name);
+    }
+    function report(node, name) {
+      context.report({ node, messageId: "violation", data: { name } });
+    }
+    return {
+      ImportSpecifier(node) {
+        if (node.parent.source.value === "react")
+          remember(node, node.imported.name ?? node.imported.value);
+      },
+      ExportSpecifier(node) {
+        if (node.parent.source?.value === "react")
+          remember(node, node.local.name ?? node.local.value);
+      },
+      MemberExpression(node) {
+        if (manual.has(propertyName(node)) && reactNamespace(source, node.object))
+          remember(node, propertyName(node));
+      },
+      VariableDeclarator(node) {
+        if (node.id.type === "ObjectPattern" && reactNamespace(source, node.init)) {
+          for (const prop of node.id.properties) remember(prop, propertyName(prop));
+        }
+      },
+      CallExpression(call) {
+        const ref = reactReference(source, call.callee);
+        if (!manual.has(ref?.name)) return;
+        called.add(ref.node);
+        const node = call.callee;
+        if (ref.name === "useMemo") {
+          const factory = lifetimeInitializer(source, call);
+          if (factory)
+            return context.report({
+              node,
+              messageId: "lifetime",
+              data: { factory: source.getText(factory) },
+            });
+        }
+        if (ref.name === "memo" && hasComparator(call))
+          return context.report({ node, messageId: "comparator" });
+        report(node, ref.name);
+      },
+      // Report unused imports, re-exports and indirect references only when
+      // there is no call site where we can give more specific advice.
+      "Program:exit"() {
+        for (const [node, name] of references) if (!called.has(node)) report(node, name);
+      },
+    };
+  },
+};

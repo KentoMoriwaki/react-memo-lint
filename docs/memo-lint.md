@@ -1,28 +1,36 @@
 # memo-lint の報告ごとの直し方
 
-エディタの Oxlint または `oxlint` コマンドで、`react-memo/` の報告にある `[ルール/種類]` と同じ見出しを探す。関係する値をまとめて直し、再実行して **報告 0 件** を確認する。
+Oxlint に表示されたルール名で下の表を引く。例えば `react-memo(no-dropped-memoization)` は、設定ファイルでは `react-memo/no-dropped-memoization` と書く。
 
-`dropped-memo` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
+`no-dropped-memoization` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
 
-| ルール                                        | 調べること                              |
-| --------------------------------------------- | --------------------------------------- |
-| [dropped-memo](#dropped-memo)                 | hook をまたいでキャッシュが失われた原因 |
-| [compile](#compile)                           | コンパイルの失敗・除外・未選択          |
-| [unstable-hook-result](#unstable-hook-result) | 毎回新しい参照を返す hook の使い方      |
-| [no-contract](#no-contract)                   | 外部 hook の戻り値の契約                |
-| [manual-memo](#manual-memo)                   | 手動メモに依存している挙動の確認        |
+| ルール                                                            | 調べること                              |
+| ----------------------------------------------------------------- | --------------------------------------- |
+| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因 |
+| [require-compilation](#require-compilation)                       | コンパイルの失敗・除外・未選択          |
+| [no-unstable-hook-result](#no-unstable-hook-result)               | 毎回新しい参照を返す hook の使い方      |
+| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                |
+| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点      |
+| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ     |
+| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制          |
+| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値    |
+| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照       |
 
-既定では `no-contract` が警告で、ほかの 4 ルールはエラー。手動メモと opt-out は禁止。
+独自ルールは既定で `require-hook-contract` のみ警告、ほかはエラー。
 
-## dropped-memo
+## no-dropped-memoization
 
 Compiler は、後で書き換えられる可能性のある値について、生成から使用までをまとめてキャッシュしようとする。その範囲に hook 呼び出しがあると、コンパイルに成功してもキャッシュを諦めることがある。報告に出た値、間の hook、最後に値を使う処理を順に見る。
 
-### dropped-memo/unfrozen-across-hooks
+<a id="unfrozen-across-hooks"></a>
+
+### 値を作ってから使うまでに、依存しない hook がある
 
 間の hook はその値に依存していない。hook 同士の順序を保って、値の計算を hook の後に移す。hook が読む宣言は呼び出しより前に置く。
 
-### dropped-memo/unfrozen-hook-input
+<a id="unfrozen-hook-input"></a>
+
+### 間の hook がその値に依存している
 
 間の hook がその値を使う。計算を `"use memo"` 付きの hook に分けて戻り値を使う。意味があり、一緒に更新され、入出力をテストしやすい単位でまとめる。必要な入力だけを渡し、オブジェクトで受けるときは引数で分割代入する。
 
@@ -33,69 +41,101 @@ function useVisibleEntries(entries: Entry[], collapsed: Set<string>): Entry[] {
 }
 ```
 
-### dropped-memo/ref-across-hooks
+<a id="ref-across-hooks"></a>
+
+### ref を使う処理が hook をまたいでいる
 
 報告の呼び出し経路を末尾までたどり、ref とそれを直接使う処理を同じ hook に移す。呼び出し側は hook が返す関数を使う。`.current` の操作はイベント処理か effect で行う。
 
-### dropped-memo/rest-param-across-hooks
+<a id="rest-param-across-hooks"></a>
+
+### 引数の残りのプロパティを hook の後で使っている
 
 引数の `{ render, ...props }` をいったん 1 つの引数で受ける。残りのオブジェクトを作る分割代入は hook 呼び出しの後に移す。
 
-### dropped-memo/hoisted-hook-value
+<a id="hoisted-hook-value"></a>
+
+### hook の戻り値を宣言より前のクロージャで参照している
 
 setter などの戻り値を使うクロージャより前に、値を宣言する hook を置く。関連する宣言はまとめて移す。
 
-### dropped-memo/hoisted-declaration
+<a id="hoisted-declaration"></a>
+
+### 宣言の前に値を参照している
 
 宣言より先にその値を参照するクロージャがある。宣言までにクロージャを使わないならクロージャを後ろに移す。先に使うなら宣言を前に移す。
 
-### dropped-memo/use-in-expression
+<a id="use-in-expression"></a>
+
+### 式の途中に use() がある
 
 条件付きで `use()` を呼ぶ場合は条件を保ったまま結果を変数に取り出し、後続の計算を別の式にする。
 
-### dropped-memo/use-in-loop
+<a id="use-in-loop"></a>
+
+### ループ内で use() を呼んでいる
 
 ループの 1 回分を子コンポーネントに分け、その中で `use()` を呼ぶ。
 
-### dropped-memo/unexplained
+<a id="unexplained"></a>
+
+### メモ化を断念した原因が不明
 
 lint が原因を特定できていない。報告と対象関数のコードを添えて保守者に相談する。
 
-## compile
+## require-compilation
 
-### compile/hook-not-compiled
+<a id="hook-not-compiled"></a>
+
+### コンパイルされていない hook
 
 内部で hook を呼ばない計算用の hook は、本体の先頭に `"use memo"` を書く。値をそのまま返すだけの hook は作らない。
 
-### compile/not-selected
+<a id="not-selected"></a>
+
+### コンパイル対象に選ばれなかった関数
 
 診断に出た関数の宣言位置を確認する。コンポーネントは大文字、hook は `use` で始まる名前を付け、モジュール直下で宣言する。オブジェクトのプロパティやラッパーには宣言した関数を渡す。匿名の default export にも名前を付ける。
 
-### compile/opted-out
+<a id="opted-out"></a>
+
+### ディレクティブによる除外
 
 ファイルや関数の `"use no memo"`、`"use no forget"` を外し、現れた診断を直す。
 
-### compile/incompatible-library
+<a id="incompatible-library"></a>
+
+### 互換性のないライブラリ
 
 react-hook-form の `watch()` は `useWatch({ control, name })` に置き換える。TanStack Table や TanStack Virtual は使わない。互換性のない API を hook で包んでも解決しない。
 
-### compile/ref-passed-to-function
+<a id="ref-passed-to-function"></a>
+
+### 関数に渡した ref
 
 ref を受け取る処理を専用の hook にまとめ、呼び出し先で render 中に `.current` を読み書きしていないか確認する。
 
-### compile/ref-in-render
+<a id="ref-in-render"></a>
+
+### レンダー中の ref へのアクセス
 
 `.current` の読み書きをイベント処理か effect に移す。初期化だけなら、未初期化時に限って純粋に生成する。
 
-### compile/unrecognized-ref
+<a id="unrecognized-ref"></a>
+
+### ref と認識されない props
 
 ref を受け取る引数には `draggingRef` のように末尾に `Ref` を付ける。通常のデータなら書き換えず新しい値を作る。
 
-### compile/frozen-value-mutated
+<a id="frozen-value-mutated"></a>
+
+### 変更できない値の書き換え
 
 props、hook の引数や戻り値、hook や JSX に渡した値は変更しない。変更箇所までコピーして次の値を作る。
 
-### compile/unsupported-syntax
+<a id="unsupported-syntax"></a>
+
+### 未対応の構文
 
 診断に出た構文に応じて直す。
 
@@ -105,43 +145,61 @@ props、hook の引数や戻り値、hook や JSX に渡した値は変更しな
 | `class-in-function` | クラス宣言をモジュール直下に移す           |
 | `try-value-block`   | 例外処理を通常の関数に切り出し、結果を返す |
 
-### compile/used-before-declaration
+<a id="used-before-declaration"></a>
 
-[宣言とクロージャの順序](#dropped-memohoisted-declaration)を直す。直接参照する場合は宣言を先に置く。
+### 宣言前の参照
 
-### compile/memo-extra-dependency
+[宣言とクロージャの順序](#hoisted-declaration)を直す。直接参照する場合は宣言を先に置く。
+
+<a id="memo-extra-dependency"></a>
+
+### 余分な依存
 
 本体が読まない依存で何を起こしたかったか確認する。外部との同期は effect の依存に、要素の作り直しは `key` に明示してから手動メモを外す。
 
-### compile/memo-missing-dependency
+<a id="memo-missing-dependency"></a>
+
+### 足りない依存
 
 古い値を使い続ける意図がないか確認する。依存を補って最新値を使う挙動を確かめ、手動メモを外す。
 
-### compile/memo-not-preserved
+<a id="memo-not-preserved"></a>
+
+### 手動メモと推論した依存の不一致
 
 推論された依存と指定された依存を比べ、上の 2 項目に従って過不足を解消する。
 
-### compile/compiler-error
+<a id="compiler-error"></a>
+
+### その他のコンパイルエラー
 
 Compiler の診断と対象箇所を確認する。計算と副作用を分け、原因が分からなければ診断を添えて相談する。
 
-## unstable-hook-result
+## no-unstable-hook-result
 
-### unstable-hook-result/used-whole
+<a id="used-whole"></a>
+
+### 戻り値を丸ごと渡している
 
 戻り値全体を渡さず、安定した要素だけを分割代入で取り出す。例えば `const [params, setParams] = useSearchParams()` と書く。
 
-### unstable-hook-result/whole-dependency
+<a id="whole-dependency"></a>
+
+### オブジェクト全体が依存になっている
 
 プロパティだけを使っていても、メソッド呼び出しではオブジェクト全体が依存になることがある。`this` が不要な関数なら `const { invalidate } = useLane(read)` のように取り出して呼ぶ。
 
-### unstable-hook-result/used-as-input
+<a id="used-as-input"></a>
+
+### 参照が毎回変わる値を入力にしている
 
 戻り値そのものが毎回変わる。hook の引数、依存配列、自作 hook の戻り値には使わず、表示用の JSX で使う。
 
-## no-contract
+## require-hook-contract
 
-### no-contract/library-hook
+<a id="library-hook"></a>
+
+### 外部 hook の契約を追加する
 
 インストール済みの実装を確認し、報告されたキーで `react-memo.config.json` の `contracts` に契約を追加する。ライブラリ更新時にも見直す。
 
@@ -151,17 +209,33 @@ Compiler の診断と対象箇所を確認する。計算と副作用を分け�
 | `unstable` | 毎回新しい値を返す。個々の要素に保証があれば `props` に契約を書く            |
 | `args`     | `args` に列挙した引数に依存する。先頭は 0。lint は依存の伝播までは検査しない |
 
-## manual-memo
+## no-manual-memoization
 
-`react-memo/manual-memo` は手動メモを外したときに挙動が変わり得る箇所を報告する。手動メモの使用自体を禁止する `react-memo/no-manual-memoization` とは個別に設定できる。
+`useMemo`、`useCallback`、`React.memo` は外して Compiler に任せる。呼び出しごとに 1 件報告し、次のケースでは具体的な注意点を表示する。呼び出しがない import や再エクスポートも削除する。
 
-### manual-memo/lifetime-memo
+### マウント中の状態を useMemo で保持している
 
 マウント中保持する値は `useState(() => createValue())` で初期化する。初期化関数は繰り返し実行されても外部に変更を残さないようにする。外部への登録や解放は effect で行う。
 
-### manual-memo/custom-compare
+### React.memo に比較関数を渡している
 
-比較関数が無視している props とその意図を確認する。不要な props を渡さない形に整理し、表示とイベント処理の挙動を確認してから `memo` を外す。
+比較関数がどの props をどう比較しているか確認する。不要な props を渡さない形に整理し、表示とイベント処理の挙動を確認してから `memo` を外す。
+
+## no-compiler-opt-out
+
+`"use no memo"` と `"use no forget"` を削除し、コンパイル失敗の原因を直す。
+
+## no-lint-suppression
+
+React のルールや全ルールを無効にするコメントを削除する。無関係なルールだけを抑制する場合は対象のルール名を指定する。
+
+## no-effect-derived-dependencies
+
+依存配列には props、state、hook の戻り値か、そのプロパティを直接指定する。effect だけで必要な計算は effect の中に移す。
+
+## no-unstable-jsx-map-props
+
+`map` からは単一の JSX 要素を返す。入れ子の JSX や新しいオブジェクト・関数を作る処理は子コンポーネントに移し、既存の参照かプリミティブ値を渡す。
 
 ## 判断に迷ったら
 

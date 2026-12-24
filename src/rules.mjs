@@ -9,12 +9,12 @@ import {
   isFunction,
   propertyName,
   reactAPI,
-  reactNamespace,
   unwrap,
   walk,
 } from "./ast.mjs";
 
-const manual = new Set(["useMemo", "useCallback", "memo"]);
+import { noManualMemoization } from "./no-manual-memoization.mjs";
+
 const effects = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 
 function rule(message, create) {
@@ -24,44 +24,19 @@ function rule(message, create) {
   };
 }
 
-const noManualMemoization = rule("Do not use React manual memoization.", (context) => {
-  const source = context.sourceCode;
-  const report = (node) => context.report({ node, messageId: "violation" });
-  return {
-    ImportSpecifier(node) {
-      if (
-        node.parent.source.value === "react" &&
-        manual.has(node.imported.name ?? node.imported.value)
-      )
-        report(node);
-    },
-    ExportSpecifier(node) {
-      if (node.parent.source?.value === "react" && manual.has(node.local.name ?? node.local.value))
-        report(node);
-    },
-    MemberExpression(node) {
-      if (manual.has(reactAPI(source, node))) report(node);
-    },
-    VariableDeclarator(node) {
-      if (node.id.type === "ObjectPattern" && reactNamespace(source, node.init)) {
-        for (const property of node.id.properties) {
-          if (manual.has(propertyName(property))) report(property);
-        }
+const noCompilerOptOut = rule(
+  "React Compiler の対象から外すディレクティブを削除してください。",
+  (context) => ({
+    ExpressionStatement(node) {
+      if (node.directive && ["use no memo", "use no forget"].includes(node.directive)) {
+        context.report({ node, messageId: "violation" });
       }
     },
-  };
-});
-
-const noCompilerOptOut = rule("Do not opt out of React Compiler.", (context) => ({
-  ExpressionStatement(node) {
-    if (node.directive && ["use no memo", "use no forget"].includes(node.directive)) {
-      context.report({ node, messageId: "violation" });
-    }
-  },
-}));
+  }),
+);
 
 const noLintSuppression = rule(
-  "Do not suppress React Compiler rules or all lint rules.",
+  "React のルールや lint 全体を無効にするコメントを削除してください。",
   (context) => ({
     Program() {
       for (const comment of context.sourceCode.getAllComments()) {
@@ -127,7 +102,7 @@ function dependencyOrigin(context, expression, fn, seen = new Set(), throughBind
 }
 
 const noEffectDerivedDependencies = rule(
-  "Effect dependencies must be props, state or hook results, not render-time calculations.",
+  "effect の依存配列には props、state、hook の戻り値を直接指定してください。",
   (context) => {
     const source = context.sourceCode;
     return {
@@ -227,8 +202,8 @@ function existingOrPrimitive(context, expression, callback, seen = new Set()) {
   return false;
 }
 
-const flatJsxMap = rule(
-  "A JSX map must return one flat element and must not create reference-valued Item props.",
+const noUnstableJsxMapProps = rule(
+  "map では単一の JSX 要素を返し、新しいオブジェクトや関数を作る処理は子コンポーネントに移してください。",
   (context) => {
     const source = context.sourceCode;
     const report = (node) => context.report({ node, messageId: "violation" });
@@ -332,6 +307,6 @@ export const rules = {
   "no-manual-memoization": noManualMemoization,
   "no-compiler-opt-out": noCompilerOptOut,
   "no-effect-derived-dependencies": noEffectDerivedDependencies,
-  "flat-jsx-map": flatJsxMap,
+  "no-unstable-jsx-map-props": noUnstableJsxMapProps,
   "no-lint-suppression": noLintSuppression,
 };

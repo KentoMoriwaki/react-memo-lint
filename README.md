@@ -2,10 +2,10 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `dropped-memo` として報告し、手動メモをやめて Compiler に任せられるようにする。
+React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、手動メモをやめて Compiler に任せられるようにする。
 
-- **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `flat-jsx-map` も含む。
-- **Vite プラグイン**は、実際に変換するコードを検査する。コンパイル失敗、opt-out、対象漏れ、`dropped-memo`、React ルールや lint 全体の抑制コメントがあれば変換を止める。
+- **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
+- **Vite プラグイン**は、実際に変換するコードを検査する。コンパイル失敗、opt-out、対象漏れ、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。
 
 Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 5.9〜6。
 
@@ -29,12 +29,12 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 }
 ```
 
-| 項目          | 内容                                                                                      |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `directories` | コンパイルと検査の対象（必須）                                                            |
-| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                       |
-| `aliases`     | import の別名                                                                             |
-| `contracts`   | ライブラリの hook の戻り値が安定か（[書き方](docs/memo-lint.md#no-contractlibrary-hook)） |
+| 項目          | 内容                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------- |
+| `directories` | コンパイルと検査の対象（必須）                                                          |
+| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                     |
+| `aliases`     | import の別名                                                                           |
+| `contracts`   | ライブラリの hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
 
 ```ts
 // oxlint.config.mts（Vite+ では vite.config.ts の lint）
@@ -66,11 +66,30 @@ npx vite build
 
 Oxlint は設定したディレクトリを lint する。診断の読み方と修正例は[報告ごとの直し方](docs/memo-lint.md)を参照。
 
-Vite は設定したディレクトリ内で実際に変換する `.ts` と `.tsx` を検査する。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `dropped-memo` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
+Vite は設定したディレクトリ内で実際に変換する `.ts` と `.tsx` を検査する。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Vitest の SSR 変換や Storybook のビルドで読み込まれたときに検査される。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
-独自 CLI は廃止した。旧版から移行する場合は CI からその呼び出しを削除する。手動メモを外す前の検査は Oxlint の `react-memo/manual-memo` として既定で有効になる。
+## ルールの設定と移行
+
+`reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
+
+手動メモは禁止し、外すときの注意点も `no-manual-memoization` で報告する。`preserve-manual-memoization`、`memo-dependencies`、`use-memo` は既定で無効。移行中などに必要なルールは個別に有効化できる。
+
+```ts
+reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
+```
+
+旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
+
+| 旧名                   | 新名                            |
+| ---------------------- | ------------------------------- |
+| `compile`              | `require-compilation`           |
+| `dropped-memo`         | `no-dropped-memoization`        |
+| `unstable-hook-result` | `no-unstable-hook-result`       |
+| `no-contract`          | `require-hook-contract`（警告） |
+| `flat-jsx-map`         | `no-unstable-jsx-map-props`     |
+| `manual-memo`          | `no-manual-memoization` に統合  |
 
 ## 開発
 

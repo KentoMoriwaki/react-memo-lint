@@ -9,7 +9,7 @@
  * - 判定は関数ごとに閉じる。関数ごとに「入力が安定なら返り値も安定」を徹底すれば、全体も安定する。
  *
  * ルール（rule / kind）
- *   compile               コンパイルされていない、コンパイルに失敗した
+ *   require-compilation   コンパイルされていない、コンパイルに失敗した
  *     hook-not-compiled     中で hook を呼ばない hook が、対象になっていない
  *     not-selected          Compiler が対象に選ばない位置の component / hook
  *     opted-out             "use no memo" / "use no forget"
@@ -17,19 +17,17 @@
  *     ref-passed-to-function, ref-in-render, unrecognized-ref, frozen-value-mutated,
  *     unsupported-syntax, used-before-declaration, memo-extra-dependency, memo-missing-dependency,
  *     memo-not-preserved, compiler-error
- *   dropped-memo          hook のせいで捨てられたメモ化の単位（Compiler の IR から）
+ *   no-dropped-memoization          hook のせいで捨てられたメモ化の単位（Compiler の IR から）
  *     unfrozen-across-hooks, unfrozen-hook-input, ref-across-hooks, rest-param-across-hooks,
  *     hoisted-hook-value, hoisted-declaration, use-in-expression, use-in-loop, unexplained
- *   unstable-hook-result  毎回新しい値を返す hook の戻り値の使い方
+ *   no-unstable-hook-result  毎回新しい値を返す hook の戻り値の使い方
  *     used-whole, whole-dependency, used-as-input
- *   no-contract           戻り値を使っているライブラリの hook に、契約がない
+ *   require-hook-contract           戻り値を使っているライブラリの hook に、契約がない
  *     library-hook
- *   manual-memo           手動メモを外す前に見るもの
- *     lifetime-memo, custom-compare
  *
  * 報告 1 件の形
  *   {rule, kind, file, loc: {line, column}, function, message, facts}
- *   - rule / kind: 見つかったことの種類。直し方は、この名前で文書を引く。
+ *   - rule / kind: 公開ルール名と内部の分類。
  *   - loc: 直す所の位置（値の宣言、関数の先頭、Compiler のエラーの位置など）。
  *   - message: 何が見つかったか。どの値が、どの行で、何をして、その結果どうなったか（メモ化されていない値など）。
  *     直すのに要る事実（間にある hook、渡している呼び出し、使っている所など）は含めるが、「〜してください」は書かない。
@@ -79,9 +77,9 @@ const REACT_CONTRACTS = {
   },
 };
 
-/** 出しうるルールと種類。直し方は、これと同じ名前の節で文書（docs/memo-lint.md）に書く（test/docs.mjs で確かめる） */
+/** Oxlint のルール名と、原因の判定に使う内部の種類。 */
 const RULES = {
-  compile: [
+  "require-compilation": [
     "hook-not-compiled",
     "not-selected",
     "opted-out",
@@ -97,7 +95,7 @@ const RULES = {
     "memo-not-preserved",
     "compiler-error",
   ],
-  "dropped-memo": [
+  "no-dropped-memoization": [
     "unfrozen-across-hooks",
     "unfrozen-hook-input",
     "ref-across-hooks",
@@ -108,15 +106,14 @@ const RULES = {
     "use-in-loop",
     "unexplained",
   ],
-  "unstable-hook-result": ["used-whole", "whole-dependency", "used-as-input"],
-  "no-contract": ["library-hook"],
-  "manual-memo": ["lifetime-memo", "custom-compare"],
+  "no-unstable-hook-result": ["used-whole", "whole-dependency", "used-as-input"],
+  "require-hook-contract": ["library-hook"],
 };
 
 const locKey = (loc) => (loc ? `${loc.line}:${loc.column}` : "?");
 const lineOf = (loc) => (loc ? `L${loc.line}` : "?");
 
-/* ------------------------------------------------------------------ dropped-memo: hook のせいで捨てられたメモ化 */
+/* ------------------------------------------------------------------ no-dropped-memoization: hook のせいで捨てられたメモ化 */
 
 const listUpTo = (items, n) =>
   items.length > n
@@ -144,7 +141,7 @@ function droppedMemoFindings(f, { inLoop = () => false } = {}) {
     values: [...f.values],
     hooks: f.hooks.map((h) => at(h.name, h.loc)),
   };
-  const base = { rule: "dropped-memo", file: f.file, function: f.function };
+  const base = { rule: "no-dropped-memoization", file: f.file, function: f.function };
 
   // 値ではなく、書き方の形で決まるもの
   const loopUse = f.hooks.find((h) => h.name === "use" && inLoop(h.loc));
@@ -484,7 +481,7 @@ function compileFinding(out, fnPath) {
   return { kind: "compiler-error", facts: {}, detail: "" };
 }
 
-/* ------------------------------------------------------------------ AST: compile / unstable-hook-result / no-contract / manual-memo */
+/* ------------------------------------------------------------------ AST: require-compilation / no-unstable-hook-result / require-hook-contract */
 
 function functionName(p) {
   if (p.node.id?.name) return p.node.id.name;
@@ -599,79 +596,6 @@ function receiveRule(c) {
   return c.props && Object.keys(c.props).length ? "properties-only" : "not-as-input";
 }
 
-/**
- * 生存期間のための useMemo: deps が空か定数で、インスタンスを作っている（new、または module の関数の呼び出し）。
- * 返り値: {what, deps, binding, init} または null
- */
-function lifetimeMemo(call) {
-  const [fn, deps] = call.get("arguments");
-  if (!fn || !(fn.isArrowFunctionExpression() || fn.isFunctionExpression())) return null;
-  if (!deps || !deps.isArrayExpression()) return null;
-  const moduleLevel = (idPath) => {
-    const b = idPath.scope.getBinding(idPath.node.name);
-    return !b || b.scope.path.isProgram() || b.kind === "module";
-  };
-  const constant = (e) => {
-    if (e.isLiteral()) return true;
-    if (e.isIdentifier()) return moduleLevel(e);
-    if (e.isMemberExpression() && !e.node.computed) return constant(e.get("object"));
-    return false;
-  };
-  if (!deps.get("elements").every((e) => e.node && constant(e))) return null;
-  // 返す値
-  let ret = null;
-  if (fn.get("body").isExpression()) ret = fn.get("body");
-  else {
-    fn.get("body").traverse({
-      Function(q) {
-        q.skip();
-      },
-      ReturnStatement(q) {
-        ret ??= q.get("argument");
-      },
-    });
-  }
-  if (!ret?.node) return null;
-  while (
-    ret.isTSAsExpression?.() ||
-    ret.isParenthesizedExpression?.() ||
-    ret.isTSNonNullExpression?.()
-  )
-    ret = ret.get("expression");
-  const rootId = (e) =>
-    e.isIdentifier() ? e : e.isMemberExpression() ? rootId(e.get("object")) : null;
-  let instance = false;
-  if (ret.isNewExpression()) instance = true;
-  else if (ret.isCallExpression()) {
-    const r = rootId(ret.get("callee"));
-    const c = ret.node.callee;
-    const last =
-      c.type === "Identifier"
-        ? c.name
-        : c.type === "MemberExpression" && !c.computed
-          ? c.property.name
-          : null;
-    // import した関数か、module で宣言した関数だけ（Math.max のような大域の関数は、値の計算とみなす）
-    const b = r && r.scope.getBinding(r.node.name);
-    instance = !!b && (b.kind === "module" || b.scope.path.isProgram()) && !isHookName(last);
-  }
-  if (!instance) return null;
-  const decl = call.parentPath;
-  const binding = decl.isVariableDeclarator() ? decl.get("id").toString() : "value";
-  // 初期化関数はそのまま useState に渡す（本体に文があっても、そのまま動く）
-  const fnText = fn.toString();
-  const short = fnText.length <= 70 && !fnText.includes("\n");
-  return {
-    what: ret.isNewExpression()
-      ? `インスタンス（\`${ret.get("callee").toString()}\`）`
-      : `値（\`${ret.get("callee").toString()}(…)\` で作ったもの）`,
-    deps: deps.node.elements.length ? "定数" : "空",
-    binding: binding.startsWith("[") ? binding : `[${binding}]`,
-    init: short ? fnText : null,
-    fnLines: `L${fn.node.loc.start.line}${fn.node.loc.end.line !== fn.node.loc.start.line ? `〜L${fn.node.loc.end.line}` : ""}`,
-  };
-}
-
 function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps = [] }) {
   const findings = [];
   const imports = new Map(); // local name → {kind, module, imported}
@@ -698,7 +622,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
   if (fileOptOut) {
     const l = fileDirective.loc.start;
     findings.push({
-      rule: "compile",
+      rule: "require-compilation",
       kind: "opted-out",
       file,
       loc: { line: l.line, column: l.column },
@@ -804,39 +728,6 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
     return null;
   }
 
-  // React.memo(Component, areEqual): 比較関数があると、機械的には外せない
-  babel.traverse(ast, {
-    CallExpression(call) {
-      const callee = calleeOf(call);
-      if (
-        !callee ||
-        callee.kind !== "react" ||
-        callee.name !== "memo" ||
-        call.node.arguments.length < 2
-      )
-        return;
-      const cmp = call.node.arguments[1];
-      if (
-        (cmp.type === "Identifier" && cmp.name === "undefined") ||
-        cmp.type === "NullLiteral" ||
-        (cmp.type === "UnaryExpression" && cmp.operator === "void")
-      )
-        return;
-      const l = call.node.loc?.start;
-      const inner = call.node.arguments[0];
-      const target = inner.type === "Identifier" ? inner.name : (inner.id?.name ?? "component");
-      findings.push({
-        rule: "manual-memo",
-        kind: "custom-compare",
-        file,
-        loc: l && { line: l.line, column: l.column },
-        function: target,
-        facts: { component: target },
-        message: `\`memo(${target}, 比較関数)\` は独自の比較関数を使っています。手動メモを外すと、再描画の条件が変わる可能性があります。`,
-      });
-    },
-  });
-
   babel.traverse(ast, {
     Function(fnPath) {
       if (!isTopLevel(fnPath)) return;
@@ -859,7 +750,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
       const optOut = optOutOf(fnPath.node);
       if (optOut) {
         findings.push({
-          rule: "compile",
+          rule: "require-compilation",
           kind: "opted-out",
           file,
           loc,
@@ -872,7 +763,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
       } else if (out?.kind === "error") {
         const { kind, detail, facts } = compileFinding(out, fnPath);
         findings.push({
-          rule: "compile",
+          rule: "require-compilation",
           kind,
           file,
           loc: out.loc ?? loc,
@@ -901,7 +792,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
               ? `\`${wrapper ?? "関数"}(…)\` に直接渡した関数`
               : "この位置の関数";
         findings.push({
-          rule: "compile",
+          rule: "require-compilation",
           kind: "not-selected",
           file,
           loc,
@@ -913,7 +804,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
         });
       } else if (!out && isHook && position === "top") {
         findings.push({
-          rule: "compile",
+          rule: "require-compilation",
           kind: "hook-not-compiled",
           file,
           loc,
@@ -923,7 +814,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
         });
       }
 
-      // unstable-hook-result / no-contract / manual-memo
+      // no-unstable-hook-result / require-hook-contract
       fnPath.traverse({
         Function(inner) {
           inner.skip(); // 入れ子の関数の中の呼び出しは見ない（hook は関数の本体で呼ぶ）
@@ -931,21 +822,6 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
         CallExpression(call) {
           const callee = calleeOf(call);
           if (!callee || !isHookName(callee.name)) return;
-          if (callee.kind === "react" && callee.name === "useMemo") {
-            const life = lifetimeMemo(call);
-            if (life) {
-              const l = call.node.loc?.start;
-              findings.push({
-                rule: "manual-memo",
-                kind: "lifetime-memo",
-                file,
-                loc: l && { line: l.line, column: l.column },
-                function: name,
-                facts: { binding: life.binding, initializer: life.fnLines, deps: life.deps },
-                message: `\`useMemo\` で、マウント中ずっと同じ ${life.what} を保っています（deps が ${life.deps}、初期化関数は ${life.fnLines}）。手動メモを外すと、同じであることは Compiler のキャッシュ頼みになり、キャッシュが捨てられると作り直されて、中の状態を失います。`,
-              });
-            }
-          }
           const c = contractFor(callee);
           if (c === undefined) return;
           const used = usage(call);
@@ -955,7 +831,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
             reportedNoContract.add(`${callee.module}#${callee.imported}`);
             const l = call.node.loc?.start;
             findings.push({
-              rule: "no-contract",
+              rule: "require-hook-contract",
               kind: "library-hook",
               file,
               loc: l && { line: l.line, column: l.column },
@@ -989,7 +865,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
             const v = compiledWhole.variable ? `\`${compiledWhole.variable}\`` : "戻り値";
             const at = compiledWhole.scopeLoc;
             findings.push({
-              rule: "unstable-hook-result",
+              rule: "no-unstable-hook-result",
               kind: "whole-dependency",
               file,
               loc: at,
@@ -1007,7 +883,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
               .filter(([, v]) => v.returns !== "unstable")
               .map(([k]) => k);
             findings.push({
-              rule: "unstable-hook-result",
+              rule: "no-unstable-hook-result",
               kind: "used-whole",
               file,
               loc: at && { line: at.line, column: at.column },
@@ -1020,7 +896,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
             if (at) {
               const l = at.loc?.start;
               findings.push({
-                rule: "unstable-hook-result",
+                rule: "no-unstable-hook-result",
                 kind: "used-as-input",
                 file,
                 loc: l && { line: l.line, column: l.column },
@@ -1098,7 +974,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
       reported.add(key);
       const inObject = target.label.includes(".");
       findings.push({
-        rule: "compile",
+        rule: "require-compilation",
         kind: "not-selected",
         file,
         loc: { line: l.line, column: l.column },

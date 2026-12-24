@@ -2,7 +2,8 @@ import { dirname } from "node:path";
 import { compileSource } from "../compile.mjs";
 import { perText } from "../per-text.mjs";
 import { findProject } from "../project.mjs";
-import { analyze, diagnosticMessage } from "./analyze.mjs";
+import { RULES } from "./memo-lint.cjs";
+import { analyze } from "./analyze.mjs";
 
 // Only findings stay in the cache. The AST and the IR belong to one text.
 const findings = perText((filename, text) => {
@@ -21,7 +22,7 @@ function memoRule(rule) {
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message: diagnosticMessage(finding),
+              message: finding.message,
             });
           }
         },
@@ -30,10 +31,6 @@ function memoRule(rule) {
   };
 }
 
-export const memoRules = {
-  compile: memoRule("compile"),
-  "manual-memo": memoRule("manual-memo"),
-  "dropped-memo": memoRule("dropped-memo"),
-  "unstable-hook-result": memoRule("unstable-hook-result"),
-  "no-contract": memoRule("no-contract"),
-};
+export const memoRules = Object.fromEntries(
+  Object.keys(RULES).map((name) => [name, memoRule(name)]),
+);

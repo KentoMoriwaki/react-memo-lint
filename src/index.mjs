@@ -1,17 +1,20 @@
 import { loadProject } from "./project.mjs";
 import plugin from "./oxlint.mjs";
 
-// The plugin's own defaults leave these off.
+// Leave opt-in checks and rules for maintaining manual memos out of the preset.
 const optional = [
   "capitalized-calls",
   "exhaustive-effect-dependencies",
   "hooks",
+  "memo-dependencies",
   "no-deriving-state-in-effects",
+  "preserve-manual-memoization",
   "syntax",
+  "use-memo",
   "void-use-memo",
 ];
 
-/** An Oxlint override that runs every rule on the project's directories. */
+/** An Oxlint override that runs the preset on the project's directories. */
 export function reactMemoLint({ root = process.cwd(), rules = {} } = {}) {
   const { directories } = loadProject(root);
   return {
@@ -23,7 +26,10 @@ export function reactMemoLint({ root = process.cwd(), rules = {} } = {}) {
         Object.keys(plugin.rules)
           .filter((name) => !optional.includes(name))
           // Only missing library contracts are advisory.
-          .map((name) => [`react-memo/${name}`, name === "no-contract" ? "warn" : "error"]),
+          .map((name) => [
+            `react-memo/${name}`,
+            name === "require-hook-contract" ? "warn" : "error",
+          ]),
       ),
       ...rules,
     },

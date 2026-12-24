@@ -40,63 +40,66 @@ const contracts = {
 // 関数 → 期待する報告（rule/kind）。ここにない関数は、報告 0 件でなければならない
 const expected = {
   "hook-order.tsx": {
-    useCanvasBefore: ["dropped-memo/unfrozen-across-hooks"],
-    useCreatingBefore: ["dropped-memo/unfrozen-across-hooks"],
-    useToolbarBefore: ["dropped-memo/unfrozen-across-hooks"],
-    SpaceBefore: ["dropped-memo/hoisted-hook-value"],
-    useSelectionBefore: ["dropped-memo/unfrozen-hook-input"],
-    ExplorerBefore: ["dropped-memo/ref-across-hooks"],
-    SearchBefore: ["dropped-memo/use-in-expression"],
-    MaterialBefore: ["dropped-memo/unfrozen-hook-input"],
-    MenuButtonBefore: ["dropped-memo/rest-param-across-hooks"],
-    SpaceTwoBefore: ["dropped-memo/hoisted-hook-value", "dropped-memo/hoisted-hook-value"],
-    HoistedFnBefore: ["dropped-memo/hoisted-declaration"],
-    TreeFocusBefore: ["dropped-memo/ref-across-hooks"],
-    SidePanelBefore: ["dropped-memo/unfrozen-across-hooks", "dropped-memo/unfrozen-across-hooks"],
+    useCanvasBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    useCreatingBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    useToolbarBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    SpaceBefore: ["no-dropped-memoization/hoisted-hook-value"],
+    useSelectionBefore: ["no-dropped-memoization/unfrozen-hook-input"],
+    ExplorerBefore: ["no-dropped-memoization/ref-across-hooks"],
+    SearchBefore: ["no-dropped-memoization/use-in-expression"],
+    MaterialBefore: ["no-dropped-memoization/unfrozen-hook-input"],
+    MenuButtonBefore: ["no-dropped-memoization/rest-param-across-hooks"],
+    SpaceTwoBefore: [
+      "no-dropped-memoization/hoisted-hook-value",
+      "no-dropped-memoization/hoisted-hook-value",
+    ],
+    HoistedFnBefore: ["no-dropped-memoization/hoisted-declaration"],
+    TreeFocusBefore: ["no-dropped-memoization/ref-across-hooks"],
+    SidePanelBefore: [
+      "no-dropped-memoization/unfrozen-across-hooks",
+      "no-dropped-memoization/unfrozen-across-hooks",
+    ],
   },
   "compile.tsx": {
-    useVisibleBefore: ["compile/hook-not-compiled"],
-    useCountBefore: ["compile/opted-out"],
-    ListBefore: ["compile/frozen-value-mutated"],
-    useNoForgetBefore: ["compile/opted-out"],
-    HoistedRefBefore: ["compile/used-before-declaration"],
+    useVisibleBefore: ["require-compilation/hook-not-compiled"],
+    useCountBefore: ["require-compilation/opted-out"],
+    ListBefore: ["require-compilation/frozen-value-mutated"],
+    useNoForgetBefore: ["require-compilation/opted-out"],
+    HoistedRefBefore: ["require-compilation/used-before-declaration"],
   },
   "selection.tsx": {
-    Waiting: ["compile/not-selected"],
-    Loading: ["compile/not-selected"],
-    ObservedInner: ["compile/not-selected"],
-    "(anonymous)": ["compile/not-selected"],
-    "panes.waiting": ["compile/not-selected"],
+    Waiting: ["require-compilation/not-selected"],
+    Loading: ["require-compilation/not-selected"],
+    ObservedInner: ["require-compilation/not-selected"],
+    "(anonymous)": ["require-compilation/not-selected"],
+    "panes.waiting": ["require-compilation/not-selected"],
   },
   "selection-after.tsx": {},
   "manual-memo.tsx": {
-    ExtraBefore: ["compile/memo-extra-dependency"],
-    MissingBefore: ["compile/memo-missing-dependency"],
-    LifetimeBefore: ["manual-memo/lifetime-memo", "manual-memo/lifetime-memo"],
-    LifetimeStatementsBefore: ["manual-memo/lifetime-memo"],
-    ItemView: ["manual-memo/custom-compare"],
+    ExtraBefore: ["require-compilation/memo-extra-dependency"],
+    MissingBefore: ["require-compilation/memo-missing-dependency"],
   },
   "compile-optout.tsx": {
-    "(file)": ["compile/opted-out"],
+    "(file)": ["require-compilation/opted-out"],
   },
   "hook-result.tsx": {
-    LaneBefore: ["unstable-hook-result/used-whole"],
-    StateBefore: ["unstable-hook-result/used-whole"],
-    ParamsBefore: ["unstable-hook-result/used-whole"],
-    RenderBefore: ["unstable-hook-result/used-as-input"],
-    NoContractCase: ["no-contract/library-hook"],
-    LaneMethodBefore: ["unstable-hook-result/whole-dependency"],
-    ToastCase: ["no-contract/library-hook"],
+    LaneBefore: ["no-unstable-hook-result/used-whole"],
+    StateBefore: ["no-unstable-hook-result/used-whole"],
+    ParamsBefore: ["no-unstable-hook-result/used-whole"],
+    RenderBefore: ["no-unstable-hook-result/used-as-input"],
+    NoContractCase: ["require-hook-contract/library-hook"],
+    LaneMethodBefore: ["no-unstable-hook-result/whole-dependency"],
+    ToastCase: ["require-hook-contract/library-hook"],
   },
   "limits.tsx": {
-    L01Table: ["compile/incompatible-library"],
-    L02Virtual: ["compile/incompatible-library"],
-    L03FormWatch: ["compile/incompatible-library"],
-    L17PassRefToFn: ["compile/ref-passed-to-function"],
-    L44bChildWritesRefPropNoSuffix: ["compile/unrecognized-ref"],
-    L08Getter: ["compile/unsupported-syntax"],
-    L11LocalClass: ["compile/unsupported-syntax"],
-    L15UseInLoop: ["dropped-memo/use-in-loop"],
+    L01Table: ["require-compilation/incompatible-library"],
+    L02Virtual: ["require-compilation/incompatible-library"],
+    L03FormWatch: ["require-compilation/incompatible-library"],
+    L17PassRefToFn: ["require-compilation/ref-passed-to-function"],
+    L44bChildWritesRefPropNoSuffix: ["require-compilation/unrecognized-ref"],
+    L08Getter: ["require-compilation/unsupported-syntax"],
+    L11LocalClass: ["require-compilation/unsupported-syntax"],
+    L15UseInLoop: ["no-dropped-memoization/use-in-loop"],
   },
   "limits-after.tsx": {},
 };
@@ -151,20 +154,23 @@ test("findings use listed kinds and say what was found, not how to fix it", () =
   }
 });
 
-test("manual-memo can be disabled independently from the ban on manual memoization", () => {
+test("one switch controls both the manual memo ban and migration advice", () => {
   const reports = oxlint(
     { "manual.tsx": sources["manual-memo.tsx"] },
     {},
-    { "react-memo/manual-memo": "off" },
+    { "react-memo/no-manual-memoization": "off", "react-memo/memo-dependencies": "error" },
   );
-  assert.ok(reports.some((r) => r.rule === "no-manual-memoization"));
-  assert.ok(!reports.some((r) => r.rule === "manual-memo"));
+  assert.ok(!reports.some((r) => r.rule === "no-manual-memoization"));
+  assert.ok(reports.some((r) => r.rule === "memo-dependencies"));
 });
 
-test("every kind has instructions", () => {
+test("the guide covers every public memo rule and its causes", () => {
   const docs = readFileSync(new URL("../docs/memo-lint.md", import.meta.url), "utf8");
-  for (const [rule, kinds] of Object.entries(memoLint.RULES))
-    for (const kind of kinds) assert.match(docs, new RegExp(`^### ${rule}/${kind}$`, "m"));
+  for (const [rule, kinds] of Object.entries(memoLint.RULES)) {
+    const section = docs.split(`\n## ${rule}\n`)[1]?.split("\n## ")[0];
+    assert.ok(section, rule);
+    for (const kind of kinds) assert.ok(section.includes(`id="${kind}"`), kind);
+  }
 });
 
 test("a compiled function without its snapshot is an error, not a clean result", () => {
@@ -182,15 +188,28 @@ test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
   const reports = oxlint(sources, { contracts });
   const first = reports.find(
-    (m) => m.file === "hook-order.tsx" && m.rule === "dropped-memo" && m.line === 12,
+    (m) => m.file === "hook-order.tsx" && m.rule === "no-dropped-memoization" && m.line === 12,
   );
   assert.match(first.message, /`files` の入力は cards、entries/);
   assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
   assert.match(first.message, /hook の後に移してください/);
-  assert.match(
-    reports.find((m) => m.rule === "manual-memo" && m.message.includes("lifetime-memo")).message,
-    /useState/,
+  const manual = reports.filter((m) => m.rule === "no-manual-memoization");
+  assert.deepEqual(
+    manual.map((m) => m.line).sort((a, b) => a - b),
+    [8, 21, 25, 31, 32, 42, 48, 53, 71, 76],
   );
+  assert.deepEqual(
+    manual
+      .filter((m) => m.message.includes("useState"))
+      .map((m) => m.line)
+      .sort(),
+    [31, 32, 53],
+  );
+  assert.deepEqual(
+    manual.filter((m) => m.message.includes("比較関数")).map((m) => m.line),
+    [71],
+  );
+  assert.ok(!reports.some((m) => m.rule === "memo-dependencies"));
   assert.deepEqual(
     reports
       .filter((m) => Object.hasOwn(memoRules, m.rule))
@@ -200,10 +219,10 @@ test("Oxlint reports the same findings at the same places", () => {
       .map((f) => [
         basename(f.file),
         f.rule,
-        f.rule === "no-contract" ? "warning" : "error",
+        f.rule === "require-hook-contract" ? "warning" : "error",
         f.loc?.line ?? 1,
         (f.loc?.column ?? 0) + 1,
-        `[${f.rule}/${f.kind}] ${f.message.split("\n")[0]}`,
+        f.message.split("\n")[0],
       ])
       .sort(order),
   );

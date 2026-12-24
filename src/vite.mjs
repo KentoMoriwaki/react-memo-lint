@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { relative } from "node:path";
 import { classifyEvent, compileModule, eventDiagnostic } from "./compile.mjs";
 import { createCoverage } from "./coverage.mjs";
-import { analyze, diagnosticMessage } from "./memo-lint/analyze.mjs";
+import { analyze } from "./memo-lint/analyze.mjs";
 import { loadProject, sourcePattern } from "./project.mjs";
 
 /**
@@ -47,7 +47,9 @@ export function reactCompiler({
       const findings = analyze(filename, source, result, project, { vite: true });
       for (const finding of findings) {
         const { line, column } = finding.loc ?? { line: 1, column: 0 };
-        diagnostics.add(`${file}:${line}:${column + 1} ${diagnosticMessage(finding)}`);
+        diagnostics.add(
+          `${file}:${line}:${column + 1} [react-memo/${finding.rule}] ${finding.message}`,
+        );
       }
       for (const target of coverage(filename, source, events)) {
         diagnostics.add(

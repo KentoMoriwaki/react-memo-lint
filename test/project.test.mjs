@@ -48,7 +48,7 @@ test("Vite checks actual client and SSR transforms, including dropped memoizatio
     );
     await assert.rejects(
       bundle(dropped, { ssr }),
-      /a\.tsx:3:3 \[dropped-memo\/unfrozen-across-hooks\][^]*files → return/,
+      /a\.tsx:3:3 \[react-memo\/no-dropped-memoization\][^]*files → return/,
     );
   }
 });
@@ -69,11 +69,11 @@ test("Vite catches unselected functions and suppressed rules even alongside succ
   await assert.rejects(bundle(counter + "\n" + unselected), /a\.tsx:2:27 \[Unselected\] A/);
   await assert.rejects(
     bundle("/* oxlint-disable */\n" + counter),
-    /a\.tsx:1:1 \[LintSuppression\]/,
+    /a\.tsx:1:1 \[react-memo\/no-lint-suppression\]/,
   );
   await assert.rejects(
-    bundle("/* eslint-disable react-memo/compile */\n" + counter),
-    /LintSuppression/,
+    bundle("/* eslint-disable react-memo/require-compilation */\n" + counter),
+    /react-memo\/no-lint-suppression/,
   );
   await bundle('const text = "/* oxlint-disable */";\n' + counter);
 });
@@ -96,7 +96,7 @@ test("a dev transform checks the supplied source before buildEnd and recovers af
     const [plugin] = reactCompiler({ root });
     const transform = (source) => plugin.transform.handler(source, join(root, "src/a.tsx"));
     await assert.rejects(transform(unselected), /Unselected/);
-    await assert.rejects(transform(dropped), /dropped-memo/);
+    await assert.rejects(transform(dropped), /react-memo\/no-dropped-memoization/);
     assert.match((await transform(counter)).code, /react\/compiler-runtime/);
   });
 });
@@ -136,7 +136,7 @@ test("the dev server rejects dropped memoization in client and SSR requests", as
       for (const env of ["client", "ssr"]) {
         await assert.rejects(
           server.environments[env].transformRequest("/src/bad.ts"),
-          /dropped-memo\/unfrozen-across-hooks/,
+          /react-memo\/no-dropped-memoization/,
         );
       }
     } finally {

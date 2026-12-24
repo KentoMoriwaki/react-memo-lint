@@ -16,8 +16,6 @@ const fixes = {
   "hoisted-declaration": "参照より先に宣言できるか、クロージャの位置を確認してください。",
   "use-in-expression": "条件を保ったまま use() の結果を変数に取り出してください。",
   "use-in-loop": "ループの処理を子コンポーネントに分け、そこで use() を呼んでください。",
-  "lifetime-memo": "マウント中保持する値は useState の初期化関数で作ってください。",
-  "custom-compare": "比較関数がどの props をどう比較しているか確認してください。",
 };
 
 // Both paths inspect the exact source and IR of one transform. Vite only needs
@@ -39,7 +37,7 @@ export function analyze(filename, text, result, project, { vite = false } = {}) 
   });
   replay(filename, result.events, lint.logger);
   const { findings } = lint.result({ files: vite ? [] : [filename], astFor });
-  const dropped = findings.filter((f) => f.rule === "dropped-memo");
+  const dropped = findings.filter((f) => f.rule === "no-dropped-memoization");
   if (dropped.length) explainDropped(filename, text, astFor(), result, dropped);
   for (const finding of findings) {
     if (fixes[finding.kind]) finding.message += "\n" + fixes[finding.kind];
@@ -48,15 +46,11 @@ export function analyze(filename, text, result, project, { vite = false } = {}) 
     for (const comment of astFor().comments) {
       if (suppressesReact(comment.value))
         findings.push({
-          rule: "LintSuppression",
+          rule: "no-lint-suppression",
           loc: comment.loc.start,
           message: "React のルールや lint 全体を無効にするコメントを削除してください。",
         });
     }
   }
   return findings;
-}
-
-export function diagnosticMessage({ rule, kind, message }) {
-  return `[${kind ? rule + "/" + kind : rule}] ${message}`;
 }

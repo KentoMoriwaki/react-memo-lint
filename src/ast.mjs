@@ -46,6 +46,7 @@ function importInfo(source, node) {
   if (def?.type !== "ImportBinding") return undefined;
   const specifier = def.node;
   return {
+    specifier,
     module: def.parent.source.value,
     name:
       specifier.type === "ImportSpecifier"
@@ -69,16 +70,21 @@ export function reactNamespace(source, node, seen = new Set()) {
   );
 }
 
-export function reactAPI(source, node, seen = new Set()) {
+export function reactAPI(source, node) {
+  return reactReference(source, node)?.name;
+}
+
+// Keep the original reference so a call can replace a diagnostic on its import.
+export function reactReference(source, node, seen = new Set()) {
   node = unwrap(node);
   if (!node || seen.has(node)) return undefined;
   seen.add(node);
   if (node.type === "Identifier") {
     const imported = importInfo(source, node);
-    if (imported?.module === "react") return imported.name;
+    if (imported?.module === "react") return { name: imported.name, node: imported.specifier };
     const def = definition(source, node);
     if (def?.type === "Variable" && def.parent.kind === "const") {
-      if (def.node.id.type === "Identifier") return reactAPI(source, def.node.init, seen);
+      if (def.node.id.type === "Identifier") return reactReference(source, def.node.init, seen);
       if (def.node.id.type === "ObjectPattern" && reactNamespace(source, def.node.init)) {
         const property = def.node.id.properties.find(
           (prop) =>
@@ -86,12 +92,12 @@ export function reactAPI(source, node, seen = new Set()) {
             prop.value.type === "Identifier" &&
             prop.value.name === node.name,
         );
-        return propertyName(property);
+        if (property) return { name: propertyName(property), node: property };
       }
     }
   }
   if (node.type === "MemberExpression" && reactNamespace(source, node.object))
-    return propertyName(node);
+    return { name: propertyName(node), node };
 }
 
 export function hookCall(source, node) {
