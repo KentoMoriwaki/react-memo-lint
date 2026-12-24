@@ -1,84 +1,59 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { build } from "vite";
+import { build, createServer } from "vite";
 import { loadProject } from "../src/project.mjs";
 import { reactCompiler } from "../src/vite.mjs";
 import { withProject } from "./oxlint.mjs";
 
-const main = fileURLToPath(new URL("../src/cli/main.mjs", import.meta.url));
-const run = (root, ...args) =>
-  spawnSync(process.execPath, [main, ...args], { cwd: root, encoding: "utf8" });
 const counter = "export function Counter({n}: {n: number}) { return <p>{n}</p>; }";
-
-test("check accounts for every function and rejects opt-outs and suppressions", () => {
-  withProject({ "a.tsx": counter }, {}, (root) => {
-    const { status, stdout } = run(root, "check");
-    assert.equal(status, 0, stdout);
-    assert.match(stdout, /"targets": 1/);
-  });
-  const bad = {
-    "opt-out.tsx": "export function A() { 'use no memo'; return <p/>; }",
-    "suppressed.tsx": `/* oxlint-disable */\n${counter}`,
-    "unselected.tsx": "export const views = { a: function A() { return <p/>; } };",
-  };
-  withProject(bad, {}, (root) => {
-    const { status, stdout } = run(root, "check");
-    assert.equal(status, 1);
-    assert.match(stdout, /opt-out\.tsx:1:8 \[CompileSkip\]/);
-    assert.match(stdout, /suppressed\.tsx:1:1 \[LintSuppression\]/);
-    assert.match(stdout, /unselected\.tsx:1:27 \[Unselected\]/);
-  });
-});
-
-test("memo and inspect run from the project directory", () => {
-  const dropped = `import { useState } from "react";
+const dropped = `import { useState } from "react";
 export function useCanvas(entries: string[]) {
   const files = canvasFiles(entries);
   const [placed] = useState(0);
   return { files, rects: layoutCards(files, placed) };
 }`;
-  withProject({ "a.tsx": counter, "b.ts": dropped }, {}, (root) => {
-    const memo = run(root, "memo");
-    assert.equal(memo.status, 1);
-    assert.match(
-      memo.stdout,
-      /src\/b\.ts:3:3 {2}useCanvas {2}\[dropped-memo\/unfrozen-across-hooks\]/,
-    );
-    const inspect = run(root, "inspect", "Counter", "--file", "src/a.tsx");
-    assert.equal(inspect.status, 0, inspect.stderr);
-    assert.match(inspect.stdout, /return {2}cache \[n\]/);
-  });
-});
+const unselected = "export const views = { a: function A() { return <p/>; } };";
 
 test("a misspelled config fails instead of checking nothing", () => {
   for (const config of [{ contract: {} }, { directories: [] }])
     withProject({}, config, (root) => assert.throws(() => loadProject(root)));
 });
 
-test("the Vite plugin compiles for SSR too, and rejects what the Compiler leaves out", async () => {
-  const bundle = (code, ssr) =>
-    withProject({ "a.tsx": code }, {}, async (root) => {
-      const { output } = await build({
-        configFile: false,
-        root,
-        logLevel: "silent",
-        plugins: reactCompiler({ root }),
-        build: {
-          write: false,
-          minify: false,
-          ...(ssr
-            ? { ssr: join(root, "src/a.tsx") }
-            : { lib: { entry: join(root, "src/a.tsx"), formats: ["es"] } }),
-          rolldownOptions: { external: /^react/ },
-        },
-      }).then((result) => [result].flat()[0]);
-      return output.map((item) => item.code).join("\n");
-    });
-  for (const ssr of [false, true])
-    assert.match(await bundle(counter, ssr), /react\/compiler-runtime/);
+function bundle(code, { ssr = false, files = {} } = {}) {
+  return withProject({ "a.tsx": code, ...files }, {}, async (root) => {
+    const { output } = await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      plugins: reactCompiler({ root }),
+      build: {
+        write: false,
+        minify: false,
+        ...(ssr
+          ? { ssr: join(root, "src/a.tsx") }
+          : { lib: { entry: join(root, "src/a.tsx"), formats: ["es"] } }),
+        rolldownOptions: { external: /^react/ },
+      },
+    }).then((result) => [result].flat()[0]);
+    return output.map((item) => item.code).join("\n");
+  });
+}
+
+test("Vite checks actual client and SSR transforms, including dropped memoization", async () => {
+  for (const ssr of [false, true]) {
+    assert.match(
+      await bundle(counter, { ssr, files: { "unused.tsx": unselected } }),
+      /react\/compiler-runtime/,
+    );
+    await assert.rejects(
+      bundle(dropped, { ssr }),
+      /a\.tsx:3:3 \[dropped-memo\/unfrozen-across-hooks\][^]*files → return/,
+    );
+  }
+});
+
+test("Vite rejects compiler failures, opt-outs and builds without any successful transform", async () => {
   await assert.rejects(
     bundle("export function A({n}: {n: {x: number}}) { n.x = 1; return <p>{n.x}</p>; }"),
     /rejected a transform:[^]*\[CompileError\]/,
@@ -88,4 +63,84 @@ test("the Vite plugin compiles for SSR too, and rejects what the Compiler leaves
     /rejected a transform:[^]*\[CompileSkip\]/,
   );
   await assert.rejects(bundle("export const value = 1;"), /No CompileSuccess events/);
+});
+
+test("Vite catches unselected functions and suppressed rules even alongside successes", async () => {
+  await assert.rejects(bundle(counter + "\n" + unselected), /a\.tsx:2:27 \[Unselected\] A/);
+  await assert.rejects(
+    bundle("/* oxlint-disable */\n" + counter),
+    /a\.tsx:1:1 \[LintSuppression\]/,
+  );
+  await assert.rejects(
+    bundle("/* eslint-disable react-memo/compile */\n" + counter),
+    /LintSuppression/,
+  );
+  await bundle('const text = "/* oxlint-disable */";\n' + counter);
+});
+
+test("Vite resolves JSX aliases across transformed modules", async () => {
+  await assert.rejects(
+    bundle(
+      `import { Missing as Alias } from './other';
+export function App() { return <Alias/>; }`,
+      {
+        files: { "other.tsx": "export function Missing() { return null; }" },
+      },
+    ),
+    /other\.tsx:1:8 \[Unselected\] Missing/,
+  );
+});
+
+test("a dev transform checks the supplied source before buildEnd and recovers after edits", async () => {
+  await withProject({ "a.tsx": counter }, {}, async (root) => {
+    const [plugin] = reactCompiler({ root });
+    const transform = (source) => plugin.transform.handler(source, join(root, "src/a.tsx"));
+    await assert.rejects(transform(unselected), /Unselected/);
+    await assert.rejects(transform(dropped), /dropped-memo/);
+    assert.match((await transform(counter)).code, /react\/compiler-runtime/);
+  });
+});
+
+test("JSX coverage follows edits and stays separate for each Vite environment", async () => {
+  const files = {
+    "app.tsx": "import { Child } from './child'; export function App() { return <Child/>; }",
+    "child.tsx": "export function Child() { return null; }",
+  };
+  await withProject(files, {}, async (root) => {
+    const [plugin] = reactCompiler({ root });
+    const client = {},
+      ssr = {};
+    const transform = (environment, file, text = files[file]) =>
+      plugin.transform.handler.call({ environment }, text, join(root, "src", file));
+    await transform(client, "child.tsx");
+    await transform(ssr, "app.tsx");
+    await assert.rejects(transform(client, "app.tsx"), /Unselected.*Child/);
+    await assert.rejects(transform(ssr, "child.tsx"), /Unselected.*Child/);
+    await transform(client, "child.tsx", "\nexport function Child() { return <p/>; }");
+    await transform(client, "app.tsx", counter);
+    await transform(client, "child.tsx");
+  });
+});
+
+test("the dev server rejects dropped memoization in client and SSR requests", async () => {
+  await withProject({ "bad.ts": dropped }, {}, async (root) => {
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      plugins: reactCompiler({ root }),
+      server: { middlewareMode: true, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+    });
+    try {
+      for (const env of ["client", "ssr"]) {
+        await assert.rejects(
+          server.environments[env].transformRequest("/src/bad.ts"),
+          /dropped-memo\/unfrozen-across-hooks/,
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
 });

@@ -4,7 +4,7 @@ import { configFor } from "./inventory.mjs";
 import { findProject } from "./project.mjs";
 
 // Oxlint's JS rules have no type information. Resolve only the expressions that
-// need it, with the same TypeScript projects as the audit.
+// need it, with the same TypeScript projects as the Vite plugin.
 const programs = new Map();
 function programFor(filename, text) {
   const project = findProject(dirname(filename));
@@ -12,6 +12,14 @@ function programFor(filename, text) {
   const key = config?.path ?? "";
   const loaded = programs.get(key);
   if (loaded?.getSourceFile(filename)?.text === text) return loaded;
+  const program = loadProgram(config, filename, loaded, (path) =>
+    path === filename ? text : undefined,
+  );
+  programs.set(key, program);
+  return program;
+}
+
+export function loadProgram(config, filename, previous, sourceFor) {
   const options = config?.options ?? {
     jsx: ts.JsxEmit.Preserve,
     strict: true,
@@ -20,15 +28,15 @@ function programFor(filename, text) {
   };
   const host = ts.createCompilerHost(options, true);
   const read = host.readFile.bind(host);
-  host.readFile = (path) => (path === filename ? text : read(path));
-  const program = ts.createProgram({
+  host.readFile = (path) => sourceFor(path) ?? read(path);
+  const roots = config?.fileNames ?? [];
+  return ts.createProgram({
     options,
-    rootNames: config?.fileNames.includes(filename) ? config.fileNames : [filename],
+    rootNames: roots.includes(filename) ? roots : [...roots, filename],
+    projectReferences: config?.projectReferences,
     host,
-    oldProgram: loaded,
+    oldProgram: previous,
   });
-  programs.set(key, program);
-  return program;
 }
 
 export function expressionType(context, expression) {

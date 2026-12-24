@@ -132,7 +132,7 @@ export async function compileModule(filename, source) {
   const result = await transform(
     filename,
     source,
-    transformOptions(compilerOptions, { sourcemap: true }),
+    transformOptions(compilerOptions, { sourcemap: true, memoIr: true }),
   );
   return {
     events: compilerEvents(source, result),

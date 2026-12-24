@@ -4,7 +4,7 @@
  * memo-lint: React Compiler がきれいにメモ化できる、厳密な書き方に矯正する linter。
  *
  * 方針
- * - 報告するのは「何が見つかったか」だけ。直し方は、ルールと種類ごとに文書（docs/memo-lint.md の「報告ごとの直し方」）で定義する。
+ * - ここでは判定根拠を返す。依存関係と修正のヒントは analyze.mjs で補い、詳しい直し方は docs/memo-lint.md にまとめる。
  * - 直し方が文書で決まらないルール・種類は作らない。書き直しで解決し、その直し方が明確なら、実際には問題のないコードでも報告する。
  * - 判定は関数ごとに閉じる。関数ごとに「入力が安定なら返り値も安定」を徹底すれば、全体も安定する。
  *
@@ -24,7 +24,7 @@
  *     used-whole, whole-dependency, used-as-input
  *   no-contract           戻り値を使っているライブラリの hook に、契約がない
  *     library-hook
- *   manual-memo           手動メモを外す前に見るもの（manualMemo を付けたときだけ）
+ *   manual-memo           手動メモを外す前に見るもの
  *     lifetime-memo, custom-compare
  *
  * 報告 1 件の形
@@ -36,14 +36,13 @@
  *   - facts: message に書いた事実を、機械でも読める形で持つ（ルールごとに中身が違う）。
  *
  * 使い方
- *   const lint = createMemoLint({babel, contracts, aliases, manualMemo});
- *   // 全ファイルを逐次にコンパイルし、結果を replay.mjs で lint.logger に渡す
- *   const {findings} = lint.result({files});
+ *   const lint = createMemoLint({babel, contracts, aliases});
+ *   // transform の結果を replay.mjs で lint.logger に渡す
+ *   const {findings} = lint.result({files, astFor});
  */
 
-const fs = require("node:fs");
 const path = require("node:path");
-const { createDetector, parserPluginsFor } = require("./detector.cjs");
+const { createDetector } = require("./detector.cjs");
 
 const HOOK_RE = /^use[A-Z0-9]/;
 const isHookName = (n) => typeof n === "string" && (n === "use" || HOOK_RE.test(n));
@@ -673,12 +672,7 @@ function lifetimeMemo(call) {
   };
 }
 
-function analyzeFile(
-  babel,
-  file,
-  ast,
-  { contracts, aliases, outcomes, wholeDeps = [], manualMemo = false },
-) {
+function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps = [] }) {
   const findings = [];
   const imports = new Map(); // local name → {kind, module, imported}
   for (const node of ast.program.body) {
@@ -811,38 +805,37 @@ function analyzeFile(
   }
 
   // React.memo(Component, areEqual): 比較関数があると、機械的には外せない
-  if (manualMemo)
-    babel.traverse(ast, {
-      CallExpression(call) {
-        const callee = calleeOf(call);
-        if (
-          !callee ||
-          callee.kind !== "react" ||
-          callee.name !== "memo" ||
-          call.node.arguments.length < 2
-        )
-          return;
-        const cmp = call.node.arguments[1];
-        if (
-          (cmp.type === "Identifier" && cmp.name === "undefined") ||
-          cmp.type === "NullLiteral" ||
-          (cmp.type === "UnaryExpression" && cmp.operator === "void")
-        )
-          return;
-        const l = call.node.loc?.start;
-        const inner = call.node.arguments[0];
-        const target = inner.type === "Identifier" ? inner.name : (inner.id?.name ?? "component");
-        findings.push({
-          rule: "manual-memo",
-          kind: "custom-compare",
-          file,
-          loc: l && { line: l.line, column: l.column },
-          function: target,
-          facts: { component: target },
-          message: `\`memo(${target}, 比較関数)\` は、比較関数で props の一部の変化を無視しています。手動メモを外すと、その変化でも render されるようになります。`,
-        });
-      },
-    });
+  babel.traverse(ast, {
+    CallExpression(call) {
+      const callee = calleeOf(call);
+      if (
+        !callee ||
+        callee.kind !== "react" ||
+        callee.name !== "memo" ||
+        call.node.arguments.length < 2
+      )
+        return;
+      const cmp = call.node.arguments[1];
+      if (
+        (cmp.type === "Identifier" && cmp.name === "undefined") ||
+        cmp.type === "NullLiteral" ||
+        (cmp.type === "UnaryExpression" && cmp.operator === "void")
+      )
+        return;
+      const l = call.node.loc?.start;
+      const inner = call.node.arguments[0];
+      const target = inner.type === "Identifier" ? inner.name : (inner.id?.name ?? "component");
+      findings.push({
+        rule: "manual-memo",
+        kind: "custom-compare",
+        file,
+        loc: l && { line: l.line, column: l.column },
+        function: target,
+        facts: { component: target },
+        message: `\`memo(${target}, 比較関数)\` は独自の比較関数を使っています。手動メモを外すと、再描画の条件が変わる可能性があります。`,
+      });
+    },
+  });
 
   babel.traverse(ast, {
     Function(fnPath) {
@@ -938,7 +931,7 @@ function analyzeFile(
         CallExpression(call) {
           const callee = calleeOf(call);
           if (!callee || !isHookName(callee.name)) return;
-          if (manualMemo && callee.kind === "react" && callee.name === "useMemo") {
+          if (callee.kind === "react" && callee.name === "useMemo") {
             const life = lifetimeMemo(call);
             if (life) {
               const l = call.node.loc?.start;
@@ -1120,16 +1113,7 @@ function analyzeFile(
 
 /* ------------------------------------------------------------------ 本体 */
 
-/**
- * manualMemo: 手動メモを外す前の検査（manual-memo ルール）も行う。外す前の時点でだけ付ける
- */
-function createMemoLint({
-  babel,
-  contracts = {},
-  aliases = {},
-  compilerVersion,
-  manualMemo = false,
-} = {}) {
+function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion } = {}) {
   const detector = createDetector({ compilerVersion });
   const outcomes = new Map(); // `${file}#${line}:${col}` → {kind: 'success'|'error', reason}
   const logger = {
@@ -1167,16 +1151,7 @@ function createMemoLint({
     },
   };
 
-  function result({
-    files = [],
-    astFor = (file) =>
-      babel.parseSync(fs.readFileSync(file, "utf8"), {
-        filename: file,
-        babelrc: false,
-        configFile: false,
-        parserOpts: { plugins: parserPluginsFor(file) },
-      }),
-  } = {}) {
+  function result({ files = [], astFor }) {
     const findings = [];
     const loops = new Map(); // file → [{start, end}]
     const loopRanges = (file) => {
@@ -1193,14 +1168,16 @@ function createMemoLint({
       return loops.get(file);
     };
     const before = (a, b) => a.line < b.line || (a.line === b.line && a.column <= b.column);
-    for (const f of detector.result().findings) {
+    const detected = detector.result();
+    for (const f of detected.findings) {
       const file = f.file ? path.resolve(f.file) : f.file;
       const inLoop = (loc) =>
         !!(file && loc && loopRanges(file).some((r) => before(r.start, loc) && before(loc, r.end)));
       findings.push(...droppedMemoFindings({ ...f, file }, { inLoop }));
     }
+    if (!files.length) return { findings };
     const wholeByFile = new Map();
-    for (const fn of detector.result().functions) {
+    for (const fn of detected.functions) {
       if (!fn.file || fn.outcome !== "CompileSuccess" || !fn.wholeDeps?.length) continue;
       const key = path.resolve(fn.file);
       wholeByFile.set(key, [...(wholeByFile.get(key) ?? []), ...fn.wholeDeps]);
@@ -1212,7 +1189,6 @@ function createMemoLint({
           aliases,
           outcomes,
           wholeDeps: wholeByFile.get(file) ?? [],
-          manualMemo,
         }),
       );
     }

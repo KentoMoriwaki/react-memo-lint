@@ -108,8 +108,8 @@ const sources = Object.fromEntries(
   ]),
 );
 const compiled = new Map();
-function lint(manualMemo) {
-  const linter = memoLint.createMemoLint({ babel, contracts, manualMemo });
+function lint() {
+  const linter = memoLint.createMemoLint({ babel, contracts });
   for (const [name, source] of Object.entries(sources)) {
     const { events } = compileSource(`/${name}`, source, { memoIr: true });
     replay(`/${name}`, events, linter.logger);
@@ -129,7 +129,7 @@ function lint(manualMemo) {
       }),
   }).findings;
 }
-const findings = lint(true);
+const findings = lint();
 
 for (const [name, functions] of Object.entries(expected)) {
   test(`${name}: every function is reported as expected or compiles cleanly`, () => {
@@ -151,9 +151,14 @@ test("findings use listed kinds and say what was found, not how to fix it", () =
   }
 });
 
-test("the manual-memo checks run only when asked for", () => {
-  assert.ok(findings.some((f) => f.rule === "manual-memo"));
-  assert.ok(!lint(false).some((f) => f.rule === "manual-memo"));
+test("manual-memo can be disabled independently from the ban on manual memoization", () => {
+  const reports = oxlint(
+    { "manual.tsx": sources["manual-memo.tsx"] },
+    {},
+    { "react-memo/manual-memo": "off" },
+  );
+  assert.ok(reports.some((r) => r.rule === "no-manual-memoization"));
+  assert.ok(!reports.some((r) => r.rule === "manual-memo"));
 });
 
 test("every kind has instructions", () => {
@@ -175,20 +180,30 @@ test("a compiled function without its snapshot is an error, not a clean result",
 
 test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+  const reports = oxlint(sources, { contracts });
+  const first = reports.find(
+    (m) => m.file === "hook-order.tsx" && m.rule === "dropped-memo" && m.line === 12,
+  );
+  assert.match(first.message, /`files` の入力は cards、entries/);
+  assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
+  assert.match(first.message, /hook の後に移してください/);
+  assert.match(
+    reports.find((m) => m.rule === "manual-memo" && m.message.includes("lifetime-memo")).message,
+    /useState/,
+  );
   assert.deepEqual(
-    oxlint(sources, { contracts })
+    reports
       .filter((m) => Object.hasOwn(memoRules, m.rule))
-      .map((m) => [m.file, m.rule, m.severity, m.line, m.column, m.message])
+      .map((m) => [m.file, m.rule, m.severity, m.line, m.column, m.message.split("\n")[0]])
       .sort(order),
     findings
-      .filter((f) => f.rule !== "manual-memo")
       .map((f) => [
         basename(f.file),
         f.rule,
         f.rule === "no-contract" ? "warning" : "error",
         f.loc?.line ?? 1,
         (f.loc?.column ?? 0) + 1,
-        `[${f.rule}/${f.kind}] ${f.message}`,
+        `[${f.rule}/${f.kind}] ${f.message.split("\n")[0]}`,
       ])
       .sort(order),
   );

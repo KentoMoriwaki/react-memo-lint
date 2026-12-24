@@ -1,4 +1,4 @@
-// Put the pinned Compiler into the package, so that the lint rules, the audit
+// Put the pinned Compiler into the package, so that the lint rules
 // and the Vite plugin can never be used with another one.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

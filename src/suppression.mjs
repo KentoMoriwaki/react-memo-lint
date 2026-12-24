@@ -1,4 +1,4 @@
-// Check both directive syntaxes. The source audit also calls this, because a
+// Check both directive syntaxes. The Vite plugin also calls this, because a
 // blanket disable in the source can suppress Oxlint's own diagnostic.
 export function suppressesReact(value) {
   const text = value.replace(/^[\s*]+/, "").trim();

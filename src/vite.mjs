@@ -1,6 +1,8 @@
 import { realpathSync } from "node:fs";
 import { relative } from "node:path";
 import { classifyEvent, compileModule, eventDiagnostic } from "./compile.mjs";
+import { createCoverage } from "./coverage.mjs";
+import { analyze, diagnosticMessage } from "./memo-lint/analyze.mjs";
 import { loadProject, sourcePattern } from "./project.mjs";
 
 /**
@@ -15,12 +17,23 @@ export function reactCompiler({
 } = {}) {
   const project = loadProject(root);
   const workspace = realpathSync(project.root);
-  const compiled = new Map();
-  const announced = new Set();
+  // A dev server may transform the same file for client and SSR.
+  const environments = new Map();
+  function state(environment) {
+    if (!environments.has(environment))
+      environments.set(environment, {
+        compiled: new Map(),
+        announced: new Set(),
+        coverage: createCoverage(project),
+      });
+    return environments.get(environment);
+  }
   let building = false;
-  function record(filename, events) {
+  function record({ compiled, announced, coverage }, filename, source, result) {
+    const { events } = result;
+    compiled.delete(filename);
     const file = relative(workspace, filename);
-    const diagnostics = [];
+    const diagnostics = new Set();
     let success = 0;
     for (const event of events) {
       if (classifyEvent(event) === "success") {
@@ -28,10 +41,22 @@ export function reactCompiler({
         continue;
       }
       const { line, column, kind, reason } = eventDiagnostic(file, event);
-      diagnostics.push(`${file}:${line}:${column} [${kind}] ${reason}`);
+      diagnostics.add(`${file}:${line}:${column} [${kind}] ${reason}`);
     }
-    if (diagnostics.length)
-      throw new Error(`React Compiler rejected a transform:\n${diagnostics.join("\n")}`);
+    if (!diagnostics.size) {
+      const findings = analyze(filename, source, result, project, { vite: true });
+      for (const finding of findings) {
+        const { line, column } = finding.loc ?? { line: 1, column: 0 };
+        diagnostics.add(`${file}:${line}:${column + 1} ${diagnosticMessage(finding)}`);
+      }
+      for (const target of coverage(filename, source, events)) {
+        diagnostics.add(
+          `${relative(workspace, target.file)}:${target.line}:${target.column + 1} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
+        );
+      }
+    }
+    if (diagnostics.size)
+      throw new Error(`React Compiler rejected a transform:\n${[...diagnostics].join("\n")}`);
     if (!success) return;
     compiled.set(filename, success);
     const group = project.directories.find((dir) => file.startsWith(dir + "/"));
@@ -48,9 +73,9 @@ export function reactCompiler({
       transform: {
         filter: { id: sourcePattern(project, workspace) },
         async handler(source, id) {
-          const { events, code, map } = await compileModule(id, source);
-          record(id, events);
-          return { code, map };
+          const result = await compileModule(id, source);
+          record(state(this.environment), id, source, result);
+          return { code: result.code, map: result.map };
         },
       },
     },
@@ -62,6 +87,7 @@ export function reactCompiler({
       },
       buildEnd(error) {
         if (error) return;
+        const { compiled } = state(this.environment);
         if (!compiled.size) {
           // With mixedEntries, a worker or a plain DOM entry may have no React at all.
           const usesReact = [...this.getModuleIds()].some((id) =>

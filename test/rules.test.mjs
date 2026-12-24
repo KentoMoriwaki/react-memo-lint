@@ -6,7 +6,7 @@ import { describe, it, test } from "node:test";
 import { RuleTester } from "oxlint/plugins-dev";
 import ts from "typescript";
 import { classifyEvent, compileSource, unselectedTargets } from "../src/compile.mjs";
-import { collectTargets } from "../src/inventory.mjs";
+import { targetsIn } from "../src/inventory.mjs";
 import { perText } from "../src/per-text.mjs";
 import { rules } from "../src/rules.mjs";
 import { suppressesReact } from "../src/suppression.mjs";
@@ -204,7 +204,7 @@ export class Boundary { render() { return <div/>; } }`;
       noLib: true,
       types: [],
     });
-    const targets = collectTargets([f, other], [program]);
+    const targets = targetsIn(program, f);
     assert.deepEqual(
       targets.map((target) => target.name).sort((a, b) => a.localeCompare(b)),
       ["Comp", "Excluded", "Mapped", "Missing", "useValue"],

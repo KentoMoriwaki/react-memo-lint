@@ -2,7 +2,7 @@
 
 エディタの Oxlint または `oxlint` コマンドで、`react-memo/` の報告にある `[ルール/種類]` と同じ見出しを探す。関係する値をまとめて直し、再実行して **報告 0 件** を確認する。
 
-保存済みのファイルだけを単独 CLI で調べるには `npx react-memo-lint memo` を使う。詳細な位置や依存関係は `npx react-memo-lint memo --json` の `findings[].facts` で確認できる。
+`dropped-memo` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
 
 | ルール                                        | 調べること                              |
 | --------------------------------------------- | --------------------------------------- |
@@ -12,7 +12,7 @@
 | [no-contract](#no-contract)                   | 外部 hook の戻り値の契約                |
 | [manual-memo](#manual-memo)                   | 手動メモに依存している挙動の確認        |
 
-先頭 3 ルールは Oxlint のエラーとして CI を失敗させる。`no-contract` は警告だが放置しない。手動メモと opt-out は禁止。
+既定では `no-contract` が警告で、ほかの 4 ルールはエラー。手動メモと opt-out は禁止。
 
 ## dropped-memo
 
@@ -69,7 +69,7 @@ lint が原因を特定できていない。報告と対象関数のコードを
 
 ### compile/not-selected
 
-`facts.position` を確認する。コンポーネントは大文字、hook は `use` で始まる名前を付け、モジュール直下で宣言する。オブジェクトのプロパティやラッパーには宣言した関数を渡す。匿名の default export にも名前を付ける。
+診断に出た関数の宣言位置を確認する。コンポーネントは大文字、hook は `use` で始まる名前を付け、モジュール直下で宣言する。オブジェクトのプロパティやラッパーには宣言した関数を渡す。匿名の default export にも名前を付ける。
 
 ### compile/opted-out
 
@@ -97,7 +97,7 @@ props、hook の引数や戻り値、hook や JSX に渡した値は変更しな
 
 ### compile/unsupported-syntax
 
-`facts.syntax` に応じて直す。
+診断に出た構文に応じて直す。
 
 | 種類                | 直し方                                     |
 | ------------------- | ------------------------------------------ |
@@ -153,7 +153,7 @@ Compiler の診断と対象箇所を確認する。計算と副作用を分け�
 
 ## manual-memo
 
-`npx react-memo-lint memo --manual-memo` で追加確認できる。
+`react-memo/manual-memo` は手動メモを外したときに挙動が変わり得る箇所を報告する。手動メモの使用自体を禁止する `react-memo/no-manual-memoization` とは個別に設定できる。
 
 ### manual-memo/lifetime-memo
 
