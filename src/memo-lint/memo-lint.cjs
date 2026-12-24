@@ -10,7 +10,7 @@
  *
  * ルール（rule / kind）
  *   require-compilation   Compiler の対象に選ばれていない
- *     hook-not-compiled     中で hook を呼ばない hook が、対象になっていない
+ *     hook-not-compiled     トップレベルの hook が対象になっていない
  *     not-selected          Compiler が対象に選ばない位置の component / hook
  *   no-bailout            Compiler が関数のコンパイルを断念した
  *     incompatible-library  中で値を書き換える作りのライブラリ
@@ -486,33 +486,44 @@ function compileFinding(out, fnPath) {
 
 /* ------------------------------------------------------------------ AST: compilation and hook contracts */
 
-function functionName(p) {
-  if (p.node.id?.name) return p.node.id.name;
-  let cur = p;
-  for (let i = 0; i < 3 && cur.parentPath; i++) {
-    const parent = cur.parentPath;
-    if (parent.isVariableDeclarator() && parent.node.id.type === "Identifier")
-      return parent.node.id.name;
-    if (
-      parent.isCallExpression() &&
-      WRAPPERS.has(parent.node.callee.name ?? parent.node.callee.property?.name)
-    ) {
-      cur = parent;
-      continue;
-    }
-    break;
-  }
-  return null;
+// 型の構文の外で変数名を探し、Compiler の結果とは元の関数の位置で照合する。
+const TYPE_WRAPPERS = new Set([
+  "TSAsExpression",
+  "TSTypeAssertion",
+  "TSInstantiationExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "ParenthesizedExpression",
+]);
+
+function outerExpression(p) {
+  while (TYPE_WRAPPERS.has(p.parent.type)) p = p.parentPath;
+  return p;
 }
 
-/** Compiler が対象に選ぶ位置か。'top' | 'object'（object のプロパティ）| 'call'（memo / forwardRef 以外の呼び出しの引数）| 'other' */
-function selectionPosition(p) {
-  let cur = p;
+function bindingExpression(p) {
+  let cur = outerExpression(p);
   while (
-    cur.parentPath?.isCallExpression() &&
-    WRAPPERS.has(cur.parentPath.node.callee.name ?? cur.parentPath.node.callee.property?.name)
-  )
-    cur = cur.parentPath;
+    cur.parentPath.isCallExpression() &&
+    cur.parent.arguments[0] === cur.node &&
+    WRAPPERS.has(cur.parent.callee.name ?? cur.parent.callee.property?.name)
+  ) {
+    cur = outerExpression(cur.parentPath);
+  }
+  return cur;
+}
+
+function functionName(p, expression = bindingExpression(p)) {
+  const own = p.node.id?.name;
+  if (isHookName(own) || isComponentName(own)) return own;
+  const parent = expression.parentPath;
+  if (parent.isVariableDeclarator() && parent.node.id.type === "Identifier")
+    return parent.node.id.name;
+  return objectKeyName(expression) ?? own;
+}
+
+/** 関数の宣言位置。'top' | 'object' | 'call' | 'other' */
+function selectionPosition(cur) {
   const parent = cur.parentPath;
   if (!parent) return "other";
   if (
@@ -589,22 +600,6 @@ function resolveImport(spec, aliases) {
   if (spec.startsWith(".")) return "app";
   for (const prefix of Object.keys(aliases)) if (spec.startsWith(prefix)) return "app";
   return "library";
-}
-
-// Type annotations don't change how a result is received.
-function hookResult(call) {
-  let result = call;
-  while (
-    [
-      "TSAsExpression",
-      "TSTypeAssertion",
-      "TSNonNullExpression",
-      "TSSatisfiesExpression",
-      "ParenthesizedExpression",
-    ].includes(result.parent.type)
-  )
-    result = result.parentPath;
-  return result;
 }
 
 function destructuringViolation(result) {
@@ -720,13 +715,10 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       const out = outcomes.get(key);
       if (out?.kind === "error") failedFunctions.set(key, fnPath);
       if (!isTopLevel(fnPath)) return;
-      const position = selectionPosition(fnPath);
-      const ownName = functionName(fnPath) ?? objectKeyName(fnPath);
-      const anonymousDefault =
-        !ownName &&
-        position === "top" &&
-        (fnPath.parentPath.isExportDefaultDeclaration() ||
-          fnPath.parentPath.parentPath?.isExportDefaultDeclaration());
+      const expression = bindingExpression(fnPath);
+      const position = selectionPosition(expression);
+      const ownName = functionName(fnPath, expression);
+      const anonymousDefault = !ownName && expression.parentPath.isExportDefaultDeclaration();
       if (!anonymousDefault && !isHookName(ownName) && !isComponentName(ownName)) return;
       const name = ownName ?? "(anonymous)";
       const isHook = isHookName(name);
@@ -736,41 +728,29 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
       // 明示的な除外は no-compiler-opt-out がディレクティブの位置で報告する。
       const unselected = !out && !fileOptOut && !optOutOf(fnPath.node);
-      if (unselected && (position !== "top" || anonymousDefault) && rendersOrUsesHooks(fnPath)) {
-        // Compiler の対象に選ばれない位置にある component / hook
+      const topLevelHook = isHook && position === "top";
+      if (unselected && (topLevelHook || rendersOrUsesHooks(fnPath))) {
         const wrapper =
           position === "call"
-            ? (fnPath.parentPath.node.callee?.name ??
-              fnPath.parentPath.node.callee?.property?.name ??
-              null)
+            ? (expression.parent.callee.name ?? expression.parent.callee.property?.name ?? null)
             : null;
-        const where = anonymousDefault
+        const label = anonymousDefault
           ? "default export の名前のない関数"
           : position === "object"
-            ? "object のプロパティの中の関数"
+            ? `object のプロパティにある \`${name}\``
             : position === "call"
-              ? `\`${wrapper ?? "関数"}(…)\` に直接渡した関数`
-              : "この位置の関数";
+              ? `\`${wrapper ?? "関数"}(…)\` に直接渡した \`${name}\``
+              : `\`${name}\``;
         findings.push({
           rule: "require-compilation",
-          kind: "not-selected",
+          kind: topLevelHook ? "hook-not-compiled" : "not-selected",
           file,
           loc,
           function: name,
-          facts: { position: anonymousDefault ? "anonymous-default-export" : position, wrapper },
-          message: anonymousDefault
-            ? "default export の名前のない関数は、Compiler の対象に選ばれていません。中の値は、毎 render 作り直されます。"
-            : `\`${name}\` は Compiler の対象に選ばれていません（${where}は、名前が component や hook の形でも対象になりません）。中の値は、毎 render 作り直されます。`,
-        });
-      } else if (unselected && isHook && position === "top") {
-        findings.push({
-          rule: "require-compilation",
-          kind: "hook-not-compiled",
-          file,
-          loc,
-          function: name,
-          facts: {},
-          message: `\`${name}\` はコンパイルされていません（中で hook を呼ばない hook は、Compiler の対象外になります）。`,
+          facts: topLevelHook
+            ? {}
+            : { position: anonymousDefault ? "anonymous-default-export" : position, wrapper },
+          message: `${label} は Compiler の対象に選ばれていません。`,
         });
       }
 
@@ -784,7 +764,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
           if (!callee || !isHookName(callee.name)) return;
           const c = contractFor(callee);
           if (c === undefined) return;
-          const result = hookResult(call);
+          const result = outerExpression(call);
           if (c === null) {
             if (
               !resultUsed(result) ||
@@ -851,8 +831,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
   for (const [key, out] of outcomes) {
     if (out.kind !== "error") continue;
     const fnPath = failedFunctions.get(key);
-    const name =
-      (fnPath && (functionName(fnPath) ?? objectKeyName(fnPath))) ?? out.fnName ?? "(anonymous)";
+    const name = (fnPath && functionName(fnPath)) ?? out.fnName ?? "(anonymous)";
     const { kind, detail, facts } = compileFinding(out, fnPath);
     findings.push({
       rule: "no-bailout",

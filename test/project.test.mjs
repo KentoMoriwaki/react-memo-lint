@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { build, createServer } from "vite";
 import { loadProject } from "../src/project.mjs";
 import { reactCompiler } from "../src/vite.mjs";
-import { withProject } from "./oxlint.mjs";
+import { oxlint, withProject } from "./oxlint.mjs";
 
 const counter = "export function Counter({n}: {n: number}) { return <p>{n}</p>; }";
 const dropped = `import { useState } from "react";
@@ -76,6 +76,34 @@ test("Vite catches unselected functions and suppressed rules even alongside succ
     /react-memo\/no-lint-suppression/,
   );
   await bundle('const text = "/* oxlint-disable */";\n' + counter);
+});
+
+test("Oxlint and Vite compare typed function bindings with the actual Compiler outcomes", async () => {
+  const code = `export const useData = (() => ({})) satisfies () => object;
+export const useAlias = (() => useOther()) as () => unknown;
+export const useEmpty = (() => ({}))!;
+export const Card = ((() => <p />) as () => unknown) satisfies Function;
+export const useNamed = (function helper() { return {}; }) satisfies Function;
+export const useItem = (<T,>(x: T) => ({x}))<number>;
+export const useGood: () => unknown = () => useOther();
+export const useForced = (() => { "use memo"; return {}; }) satisfies () => object;
+export const ordinary = (() => ({})) satisfies () => object;
+export const Heading = (() => <h1/>);
+declare function useOther(): unknown;`;
+  const missing = ["useData", "useAlias", "useEmpty", "Card", "useNamed", "useItem"];
+  const reports = oxlint({ "a.tsx": code })
+    .filter((r) => r.rule === "require-compilation")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => r.line),
+    [1, 2, 3, 4, 5, 6],
+  );
+  for (const [i, name] of missing.entries()) assert.ok(reports[i].message.includes(name));
+  await assert.rejects(bundle(code), (error) => {
+    const names = Array.from(error.message.matchAll(/\[Unselected\] (\w+)/g), (match) => match[1]);
+    assert.deepEqual(names, missing);
+    return true;
+  });
 });
 
 test("Vite resolves JSX aliases across transformed modules", async () => {

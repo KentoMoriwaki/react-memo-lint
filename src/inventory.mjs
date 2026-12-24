@@ -15,30 +15,41 @@ function nameOf(node) {
   if (ts.isStringLiteral(node)) return node.text;
 }
 
+function isWrapper(node) {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isExpressionWithTypeArguments(node) ||
+    ts.isNonNullExpression(node)
+  );
+}
+
 function unwrap(node) {
+  while (node && isWrapper(node)) node = node.expression;
+  return node;
+}
+
+// Resolve the binding outside type annotations, but match outcomes at the function itself.
+function bindingExpression(node) {
   while (
-    node &&
-    (ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isSatisfiesExpression(node) ||
-      ts.isNonNullExpression(node))
+    isWrapper(node.parent) ||
+    (ts.isCallExpression(node.parent) &&
+      node.parent.arguments[0] === node &&
+      ["memo", "forwardRef"].includes(nameOf(node.parent.expression)))
   ) {
-    node = node.expression;
+    node = node.parent;
   }
   return node;
 }
 
-function functionName(node) {
-  if (node.name) return nameOf(node.name);
-  const parent = node.parent;
+function functionName(node, expression = bindingExpression(node)) {
+  const own = node.name && nameOf(node.name);
+  if (hookName(own) || componentName(own)) return own;
+  const parent = expression.parent;
   if (ts.isVariableDeclaration(parent)) return nameOf(parent.name);
-  if (
-    ts.isCallExpression(parent) &&
-    parent.arguments[0] === node &&
-    ["memo", "forwardRef"].includes(nameOf(parent.expression))
-  ) {
-    if (ts.isVariableDeclaration(parent.parent)) return nameOf(parent.parent.name);
-  }
+  return own;
 }
 
 // The Compiler doesn't log functions it didn't select. Enumerate candidates
@@ -114,10 +125,11 @@ export function targetsIn(program, filename) {
       if (fn) add(fn, functionName(fn) ?? nameOf(node.tagName));
     }
     if (isFunction(node) && node.body) {
-      const name = functionName(node);
+      const expression = bindingExpression(node);
+      const name = functionName(node, expression);
       const component =
         componentName(name) ||
-        (ts.isExportAssignment(node.parent) && node.parent.expression === node) ||
+        ts.isExportAssignment(expression.parent) ||
         (ts.isFunctionDeclaration(node) &&
           node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
       let reactLike = false;

@@ -87,11 +87,20 @@ lint が原因を特定できていない。報告と対象関数のコードを
 
 ## require-compilation
 
+Compiler は選ばなかった関数について結果を返さない。そこで関数名や JSX での使用箇所などから候補を探し、関数の位置と実際のコンパイル結果を照合する。候補として認識できない関数は検出できない。
+
+関数式に `satisfies` や `as` を付けると、Compiler が変数名から hook やコンポーネントを認識できないことがある。型を変数側に付けるか、名前付きの関数として宣言する。型注釈に変える場合は、推論される型が変わらないかも確認する。
+
+```diff
+- const useData = (() => useOther()) satisfies DataHook;
++ const useData: DataHook = () => useOther();
+```
+
 <a id="hook-not-compiled"></a>
 
 ### コンパイルされていない hook
 
-内部で hook を呼ばない計算用の hook は、本体の先頭に `"use memo"` を書く。値をそのまま返すだけの hook は作らない。
+JSX もほかの hook の呼び出しもない計算用の hook は、本体の先頭に `"use memo"` を書く。値をそのまま返すだけの hook は作らない。
 
 <a id="not-selected"></a>
 
