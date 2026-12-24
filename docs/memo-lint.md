@@ -4,17 +4,18 @@ Oxlint に表示されたルール名で下の表を引く。例えば `react-me
 
 `no-dropped-memoization` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
 
-| ルール                                                            | 調べること                              |
-| ----------------------------------------------------------------- | --------------------------------------- |
-| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因 |
-| [require-compilation](#require-compilation)                       | コンパイルの失敗・除外・未選択          |
-| [no-unstable-hook-result](#no-unstable-hook-result)               | 毎回新しい参照を返す hook の使い方      |
-| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                |
-| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点      |
-| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ     |
-| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制          |
-| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値    |
-| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照       |
+| ルール                                                            | 調べること                                       |
+| ----------------------------------------------------------------- | ------------------------------------------------ |
+| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因          |
+| [require-compilation](#require-compilation)                       | コンパイルの失敗・除外・未選択                   |
+| [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入     |
+| [no-unstable-hook-result](#no-unstable-hook-result)               | 不安定な戻り値をほかの hook の入力にしていないか |
+| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                         |
+| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点               |
+| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ              |
+| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制                   |
+| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値             |
+| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照                |
 
 独自ルールは既定で `require-hook-contract` のみ警告、ほかはエラー。
 
@@ -175,33 +176,66 @@ props、hook の引数や戻り値、hook や JSX に渡した値は変更しな
 
 Compiler の診断と対象箇所を確認する。計算と副作用を分け、原因が分からなければ診断を添えて相談する。
 
+## require-hook-destructuring
+
+<a id="destructure-result"></a>
+
+### 戻り値を受け取る宣言で分割する
+
+`useState`、`useReducer`、`useTransition`、`useActionState`、`useOptimistic` は毎回新しい配列を返す。戻り値を変数に丸ごと保持すると、その配列を依存に使ったときにキャッシュが効かない。後で要素だけを使う場合も、宣言時に必要な要素を取り出す。
+
+```tsx
+// エラーは pair の宣言位置に出る
+const pair = useState(0);
+return <Counter count={pair[0]} />;
+```
+
+```tsx
+const [count] = useState(0);
+return <Counter count={count} />;
+```
+
+`contracts` で `returns: "unstable"` と空でない `props` を指定した hook にも同じルールを適用する。戻り値をそのまま渡す、直接 `useSession().user` と読む、後の行で分割する書き方も対象。戻り値を使わない `useSession();` は対象外。オブジェクトのメソッドを取り出すときは、メソッドが `this` に依存していないかも確認する。
+
+<a id="rest-result"></a>
+
+### 残りの要素をまとめている
+
+`const { user, ...rest } = useSession()` の `rest` は毎回新しいオブジェクトになる。配列でも同様に、使う要素を個別に指定する。
+
 ## no-unstable-hook-result
-
-<a id="used-whole"></a>
-
-### 戻り値を丸ごと渡している
-
-戻り値全体を渡さず、安定した要素だけを分割代入で取り出す。例えば `const [params, setParams] = useSearchParams()` と書く。
-
-<a id="whole-dependency"></a>
-
-### オブジェクト全体が依存になっている
-
-プロパティだけを使っていても、メソッド呼び出しではオブジェクト全体が依存になることがある。`this` が不要な関数なら `const { invalidate } = useLane(read)` のように取り出して呼ぶ。
 
 <a id="used-as-input"></a>
 
 ### 参照が毎回変わる値を入力にしている
 
-戻り値そのものが毎回変わる。hook の引数、依存配列、自作 hook の戻り値には使わず、表示用の JSX で使う。
+`returns: "unstable"` で `props` が未指定または空の hook が対象。戻り値を hook の引数、依存配列、自作 hook の戻り値には使わず、表示用の JSX で使う。
 
 ## require-hook-contract
 
 <a id="library-hook"></a>
 
-### 外部 hook の契約を追加する
+### 外部 hook と自作 hook の契約を追加する
 
-インストール済みの実装を確認し、報告されたキーで `react-memo.config.json` の `contracts` に契約を追加する。ライブラリ更新時にも見直す。
+外部 hook の契約がない場合は警告する。アプリ内の hook は契約を省略できる。例えば `import { useSession } from "@/hooks/useSession"` に対して、次のように指定すると `const { user, logout } = useSession()` のような分割代入を求める。
+
+```json
+{
+  "contracts": {
+    "@/hooks/useSession#useSession": {
+      "returns": "unstable",
+      "props": {
+        "user": { "returns": "stable" },
+        "logout": { "returns": "stable" }
+      }
+    }
+  }
+}
+```
+
+キーには import 文のパスとエクスポート名を使う。同じファイルを `./useSession` からも読み込む場合は `./useSession#useSession` を別途指定する。同一ファイルで定義した hook には適用されない。契約は Oxlint の判定に使われ、Compiler の出力には影響しない。
+
+外部 hook についてはインストール済みの実装を確認し、報告されたキーで `react-memo.config.json` の `contracts` に契約を追加する。ライブラリ更新時にも見直す。
 
 | `returns`  | 契約                                                                         |
 | ---------- | ---------------------------------------------------------------------------- |

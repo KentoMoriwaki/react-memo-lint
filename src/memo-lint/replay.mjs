@@ -1,8 +1,7 @@
 // Turns the Compiler's memoIr back into the passes the detector reads. Their
 // shape follows logger.debugLogIRs of babel-plugin-react-compiler.
-function reviveFunction(hir, dependencies) {
+function reviveFunction(hir) {
   const blocks = hir.blocks.map((block) => {
-    const { terminal } = block;
     return [
       block.id,
       {
@@ -11,16 +10,6 @@ function reviveFunction(hir, dependencies) {
           ...phi,
           operands: new Map(phi.operands.entries()),
         })),
-        terminal:
-          dependencies && terminal.kind === "scope"
-            ? {
-                ...terminal,
-                scope: {
-                  ...terminal.scope,
-                  dependencies: dependencies.get(terminal.scope.id) ?? [],
-                },
-              }
-            : terminal,
       },
     ];
   });
@@ -49,14 +38,6 @@ function replayPasses({ fnLoc, fnName, memoIr }, log) {
     kind: "hir",
     name: "FlattenScopesWithHooksOrUseHIR",
     value: reviveFunction(memoIr.hir),
-  });
-  log({
-    kind: "hir",
-    name: "PropagateScopeDependenciesHIR",
-    value: reviveFunction(
-      memoIr.hir,
-      new Map(memoIr.scopeDependencies.map(({ scope, dependencies }) => [scope, dependencies])),
-    ),
   });
   log({
     kind: "reactive",

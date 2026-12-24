@@ -29,12 +29,12 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 }
 ```
 
-| 項目          | 内容                                                                                    |
-| ------------- | --------------------------------------------------------------------------------------- |
-| `directories` | コンパイルと検査の対象（必須）                                                          |
-| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                     |
-| `aliases`     | import の別名                                                                           |
-| `contracts`   | ライブラリの hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
+| 項目          | 内容                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| `directories` | コンパイルと検査の対象（必須）                                                              |
+| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                         |
+| `aliases`     | import の別名                                                                               |
+| `contracts`   | ライブラリや自作 hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
 
 ```ts
 // oxlint.config.mts（Vite+ では vite.config.ts の lint）
@@ -80,16 +80,18 @@ Vite は設定したディレクトリ内で実際に変換する `.ts` と `.ts
 reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 ```
 
+`react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
+
 旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
 
-| 旧名                   | 新名                            |
-| ---------------------- | ------------------------------- |
-| `compile`              | `require-compilation`           |
-| `dropped-memo`         | `no-dropped-memoization`        |
-| `unstable-hook-result` | `no-unstable-hook-result`       |
-| `no-contract`          | `require-hook-contract`（警告） |
-| `flat-jsx-map`         | `no-unstable-jsx-map-props`     |
-| `manual-memo`          | `no-manual-memoization` に統合  |
+| 旧名                   | 新名                                                                               |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `compile`              | `require-compilation`                                                              |
+| `dropped-memo`         | `no-dropped-memoization`                                                           |
+| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-result`（入力の検査） |
+| `no-contract`          | `require-hook-contract`（警告）                                                    |
+| `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                        |
+| `manual-memo`          | `no-manual-memoization` に統合                                                     |
 
 ## 開発
 

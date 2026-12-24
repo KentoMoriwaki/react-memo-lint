@@ -83,12 +83,13 @@ const expected = {
     "(file)": ["require-compilation/opted-out"],
   },
   "hook-result.tsx": {
-    LaneBefore: ["no-unstable-hook-result/used-whole"],
-    StateBefore: ["no-unstable-hook-result/used-whole"],
-    ParamsBefore: ["no-unstable-hook-result/used-whole"],
+    LaneBefore: ["require-hook-destructuring/destructure-result"],
+    StateBefore: ["require-hook-destructuring/destructure-result"],
+    ParamsBefore: ["require-hook-destructuring/destructure-result"],
     RenderBefore: ["no-unstable-hook-result/used-as-input"],
     NoContractCase: ["require-hook-contract/library-hook"],
-    LaneMethodBefore: ["no-unstable-hook-result/whole-dependency"],
+    LaneMemberBefore: ["require-hook-destructuring/destructure-result"],
+    LaneMethodBefore: ["require-hook-destructuring/destructure-result"],
     ToastCase: ["require-hook-contract/library-hook"],
   },
   "limits.tsx": {
@@ -225,5 +226,98 @@ test("Oxlint reports the same findings at the same places", () => {
         f.message.split("\n")[0],
       ])
       .sort(order),
+  );
+});
+
+test("unstable tuples must be destructured at the declaration, regardless of later reads", () => {
+  const reports = oxlint({
+    "state.tsx": `import React, {useState as useCount} from "react";
+export function Counter() {
+  const pair =
+    useCount(0);
+  const [count] = pair;
+  const other = React.useState(0);
+  const [first, ...rest] = useCount(0);
+  const [, set] = useCount(0);
+  const [typed] = useCount(0) as [number, Function];
+  useCount(0);
+  return <View count={count} value={other[0]} again={other[0]} />;
+}`,
+  })
+    .filter((m) => m.rule === "require-hook-destructuring")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => [r.line, r.column]),
+    [
+      [3, 9],
+      [6, 9],
+      [7, 17],
+    ],
+  );
+  assert.match(reports[0].message, /useState.*配列[^]*宣言時に分割代入/);
+  assert.match(reports[2].message, /\.\.\.rest/);
+});
+
+test("contracts apply to local hooks by import path and exported name", () => {
+  const session = { returns: "unstable", props: { user: { returns: "stable" } } };
+  const files = {
+    "app.tsx": `import { useSession as useProfile, useOther } from "@/hooks";
+import { useSession, useStable } from "./hooks";
+export function App() {
+  const profile = useProfile();
+  const user = useSession();
+  const {user: viewer} = useProfile()!;
+  const {user: current, ...rest} = useSession();
+  const other = useOther();
+  const stable = useStable();
+  return <View user={user.user} profile={profile.user} other={other} stable={stable}/>;
+}
+export function Shadow({ useSession }) {
+  const local = useSession();
+  return <View local={local}/>;
+}`,
+  };
+  const config = {
+    aliases: { "@/": "src/" },
+    contracts: {
+      "@/hooks#useSession": session,
+      "./hooks#useSession": session,
+      "./hooks#useStable": { returns: "stable", props: session.props },
+    },
+  };
+  const relevant = (rules) =>
+    oxlint(files, config, rules).filter((m) =>
+      ["require-hook-destructuring", "no-unstable-hook-result", "require-hook-contract"].includes(
+        m.rule,
+      ),
+    );
+  const reports = relevant().sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((m) => [m.line, m.rule, m.severity]),
+    [4, 5, 7].map((n) => [n, "require-hook-destructuring", "error"]),
+  );
+  assert.deepEqual(relevant({ "react-memo/require-hook-destructuring": "off" }), []);
+});
+
+test("direct uses, later destructuring and rest cannot bypass the declaration rule", () => {
+  const reports = oxlint(
+    {
+      "direct.tsx": `import {useParams} from "react-router";
+export function A() {
+  const params = useParams();
+  const {id} = params;
+  const direct = useParams().id;
+  const {id: other} = useParams();
+  return <View params={useParams()} id={id} other={other} direct={direct}/>;
+}`,
+    },
+    { contracts },
+  );
+  assert.deepEqual(
+    reports
+      .filter((m) => m.rule === "require-hook-destructuring")
+      .map((m) => m.line)
+      .sort(),
+    [3, 5, 7],
   );
 });

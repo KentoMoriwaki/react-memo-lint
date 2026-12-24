@@ -20,8 +20,8 @@
  *   no-dropped-memoization          hook のせいで捨てられたメモ化の単位（Compiler の IR から）
  *     unfrozen-across-hooks, unfrozen-hook-input, ref-across-hooks, rest-param-across-hooks,
  *     hoisted-hook-value, hoisted-declaration, use-in-expression, use-in-loop, unexplained
- *   no-unstable-hook-result  毎回新しい値を返す hook の戻り値の使い方
- *     used-whole, whole-dependency, used-as-input
+ *   require-hook-destructuring  不安定な戻り値から要素を宣言時に取り出す
+ *   no-unstable-hook-result     安定した要素の契約がない戻り値を入力に使っている
  *   require-hook-contract           戻り値を使っているライブラリの hook に、契約がない
  *     library-hook
  *
@@ -106,7 +106,8 @@ const RULES = {
     "use-in-loop",
     "unexplained",
   ],
-  "no-unstable-hook-result": ["used-whole", "whole-dependency", "used-as-input"],
+  "require-hook-destructuring": ["destructure-result", "rest-result"],
+  "no-unstable-hook-result": ["used-as-input"],
   "require-hook-contract": ["library-hook"],
 };
 
@@ -481,7 +482,7 @@ function compileFinding(out, fnPath) {
   return { kind: "compiler-error", facts: {}, detail: "" };
 }
 
-/* ------------------------------------------------------------------ AST: require-compilation / no-unstable-hook-result / require-hook-contract */
+/* ------------------------------------------------------------------ AST: compilation and hook contracts */
 
 function functionName(p) {
   if (p.node.id?.name) return p.node.id.name;
@@ -581,31 +582,47 @@ const optOutOf = (node) =>
     ? ((node.body.directives ?? []).find((x) => OPT_OUT.has(x.value.value))?.value.value ?? null)
     : null;
 
-function resolveImport(spec, fromFile, aliases) {
+function resolveImport(spec, aliases) {
   if (REACT_MODULES.has(spec)) return "react";
   if (spec.startsWith(".")) return "app";
   for (const prefix of Object.keys(aliases)) if (spec.startsWith(prefix)) return "app";
   return "library";
 }
 
-/** 契約 → このルールでの扱い */
-function receiveRule(c) {
-  if (!c) return null;
-  const unstable = c.returns === "unstable";
-  if (!unstable) return "any";
-  return c.props && Object.keys(c.props).length ? "properties-only" : "not-as-input";
+// Type annotations don't change how a result is received.
+function hookResult(call) {
+  let result = call;
+  while (
+    [
+      "TSAsExpression",
+      "TSTypeAssertion",
+      "TSNonNullExpression",
+      "TSSatisfiesExpression",
+      "ParenthesizedExpression",
+    ].includes(result.parent.type)
+  )
+    result = result.parentPath;
+  return result;
 }
 
-function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps = [] }) {
+function destructuringViolation(result) {
+  const parent = result.parent;
+  if (parent.type === "ExpressionStatement") return;
+  if (parent.type !== "VariableDeclarator" || parent.init !== result.node)
+    return { node: result.node, kind: "destructure-result" };
+  const { id } = parent;
+  if (id.type === "Identifier") return { node: id, kind: "destructure-result" };
+  const rest = (id.properties ?? id.elements ?? []).find((item) => item?.type === "RestElement");
+  if (rest) return { node: rest, kind: "rest-result" };
+}
+
+function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
   const findings = [];
   const imports = new Map(); // local name → {kind, module, imported}
   for (const node of ast.program.body) {
     if (node.type !== "ImportDeclaration") continue;
-    // 契約に module ごと書かれているものは、相対 import でもライブラリとして扱う（同梱したライブラリなど）
     const spec = node.source.value;
-    const kind = Object.keys(contracts).some((k) => k.startsWith(`${spec}#`))
-      ? "library"
-      : resolveImport(spec, file, aliases);
+    const kind = resolveImport(spec, aliases);
     for (const s of node.specifiers) {
       const imported =
         s.type === "ImportSpecifier"
@@ -613,7 +630,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
           : s.type === "ImportDefaultSpecifier"
             ? "default"
             : "*";
-      imports.set(s.local.name, { kind, module: node.source.value, imported });
+      imports.set(s.local.name, { kind, module: spec, imported });
     }
   }
   const reportedNoContract = new Set();
@@ -634,8 +651,10 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
 
   const calleeOf = (call) => {
     const c = call.node.callee;
+    const imported = (name) =>
+      call.scope.getBinding(name)?.kind === "module" ? imports.get(name) : undefined;
     if (c.type === "Identifier") {
-      const imp = imports.get(c.name);
+      const imp = imported(c.name);
       return imp && imp.imported !== "*"
         ? { ...imp, name: imp.imported === "default" ? c.name : imp.imported }
         : { kind: "local", name: c.name };
@@ -646,7 +665,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
       c.object.type === "Identifier" &&
       c.property.type === "Identifier"
     ) {
-      const imp = imports.get(c.object.name);
+      const imp = imported(c.object.name);
       if (imp && imp.imported === "*")
         return { ...imp, imported: c.property.name, name: c.property.name };
       // import { Toast } from '…' の Toast.useToastManager() など
@@ -663,49 +682,26 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
   };
   const contractFor = (callee) => {
     if (callee.kind === "react") return REACT_CONTRACTS[callee.name] ?? { returns: "stable" };
-    if (callee.kind === "library") {
+    // An explicit contract also applies to relative and aliased app imports.
+    // Other hooks from the same app module still belong to the app.
+    if (callee.kind === "app" || callee.kind === "library") {
       const keys = [
         `${callee.module}#${callee.imported}`,
         callee.member && `${callee.module}#${callee.member}`,
-        callee.imported,
-        callee.member,
+        ...(callee.kind === "library" ? [callee.imported, callee.member] : []),
       ].filter(Boolean);
       for (const k of keys) if (contracts[k]) return contracts[k];
-      return null;
+      if (callee.kind === "library") return null;
     }
     return undefined; // アプリの hook は、その定義のファイルで検査する
   };
 
-  /** hook の戻り値の使われ方: 'none' | 'properties' | {wholeAt: node} */
-  function usage(call) {
-    const parent = call.parentPath;
-    if (parent.isExpressionStatement()) return "none";
-    if (parent.isMemberExpression() && parent.node.object === call.node) return "properties";
-    if (parent.isVariableDeclarator() && parent.node.init === call.node) {
-      const id = parent.node.id;
-      if (id.type === "ObjectPattern" || id.type === "ArrayPattern") {
-        const rest = (id.properties ?? id.elements ?? []).find((x) => x?.type === "RestElement");
-        return rest
-          ? { wholeAt: rest, why: "残り（...rest）は毎回新しい object になる" }
-          : "properties";
-      }
-      if (id.type === "Identifier") {
-        const binding = parent.scope.getBinding(id.name);
-        const refs = binding?.referencePaths ?? [];
-        if (refs.length === 0) return "none";
-        for (const r of refs) {
-          const rp = r.parentPath;
-          const ok =
-            (rp.isMemberExpression() && rp.node.object === r.node) ||
-            (rp.isVariableDeclarator() &&
-              rp.node.init === r.node &&
-              rp.node.id.type !== "Identifier");
-          if (!ok) return { wholeAt: r.node };
-        }
-        return "properties";
-      }
-    }
-    return { wholeAt: call.node };
+  function resultUsed(result) {
+    if (result.parentPath.isExpressionStatement()) return false;
+    const { id } = result.parent;
+    if (result.parentPath.isVariableDeclarator() && id.type === "Identifier")
+      return result.scope.getBinding(id.name)?.referenced;
+    return true;
   }
 
   /** 毎回変わる値を、hook の引数（依存配列を含む）に入れていないか、hook から返していないか */
@@ -814,7 +810,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
         });
       }
 
-      // no-unstable-hook-result / require-hook-contract
+      // Check how a hook result is received, independently of Compiler selection.
       fnPath.traverse({
         Function(inner) {
           inner.skip(); // 入れ子の関数の中の呼び出しは見ない（hook は関数の本体で呼ぶ）
@@ -824,9 +820,12 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
           if (!callee || !isHookName(callee.name)) return;
           const c = contractFor(callee);
           if (c === undefined) return;
-          const used = usage(call);
+          const result = hookResult(call);
           if (c === null) {
-            if (used === "none" || reportedNoContract.has(`${callee.module}#${callee.imported}`))
+            if (
+              !resultUsed(result) ||
+              reportedNoContract.has(`${callee.module}#${callee.imported}`)
+            )
               return;
             reportedNoContract.add(`${callee.module}#${callee.imported}`);
             const l = call.node.loc?.start;
@@ -845,54 +844,27 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes, wholeDeps
             });
             return;
           }
-          const rule = receiveRule(c);
-          const callStart = call.node.loc?.start;
-          const compiledWhole =
-            rule === "properties-only" && callStart
-              ? wholeDeps.find(
-                  (d) =>
-                    d.hookLoc?.line === callStart.line && d.hookLoc?.column === callStart.column,
-                )
-              : null;
-          if (
-            rule === "properties-only" &&
-            (used === "none" || used === "properties") &&
-            compiledWhole
-          ) {
-            const stable = Object.entries(c.props)
-              .filter(([, v]) => v.returns !== "unstable")
-              .map(([k]) => k);
-            const v = compiledWhole.variable ? `\`${compiledWhole.variable}\`` : "戻り値";
-            const at = compiledWhole.scopeLoc;
+          if (c.returns !== "unstable") return;
+          if (c.props && Object.keys(c.props).length) {
+            const violation = destructuringViolation(result);
+            if (!violation) return;
+            const { node, kind } = violation;
+            const loc = node.loc.start;
+            const reason = c.reason ?? "戻り値の参照が毎回変わる";
             findings.push({
-              rule: "no-unstable-hook-result",
-              kind: "whole-dependency",
+              rule: "require-hook-destructuring",
+              kind,
               file,
-              loc: at,
+              loc: { line: loc.line, column: loc.column },
               function: name,
-              facts: {
-                hook: callee.name,
-                variable: compiledWhole.variable ?? null,
-                stableProps: stable,
-              },
-              message: `\`${callee.name}\` は毎回新しい object を返します（${c.reason ?? "契約"}）。Compiler は ${lineOf(at)} の計算で、その戻り値 ${v} を丸ごと依存にしています（メソッド呼び出し \`${compiledWhole.variable ?? "x"}.f(…)\` や、丸ごとの受け渡しは、object 全体への依存になります）。このため、その計算は毎回やり直されます。安定な値: ${stable.map((k) => (/^\d+$/.test(k) ? `[${k}]` : `\`${k}\``)).join("、") || "（契約の props）"}。`,
+              facts: { hook: callee.name, reason },
+              message:
+                kind === "rest-result"
+                  ? `\`${callee.name}\` の戻り値を \`...rest\` でまとめると、毎回新しい参照が作られます。`
+                  : `\`${callee.name}\`  の戻り値を分割せずに受け取っています（${reason}）。`,
             });
-          } else if (rule === "properties-only" && used !== "none" && used !== "properties") {
-            const at = used.wholeAt.loc?.start;
-            const stable = Object.entries(c.props)
-              .filter(([, v]) => v.returns !== "unstable")
-              .map(([k]) => k);
-            findings.push({
-              rule: "no-unstable-hook-result",
-              kind: "used-whole",
-              file,
-              loc: at && { line: at.line, column: at.column },
-              function: name,
-              facts: { hook: callee.name, stableProps: stable },
-              message: `\`${callee.name}\` は毎回新しい object を返します（${c.reason ?? "契約"}）。その戻り値を丸ごと使っています${used.why ? `（${used.why}）` : ""}。安定な値: ${stable.map((k) => (/^\d+$/.test(k) ? `[${k}]` : `\`${k}\``)).join("、") || "（契約の props）"}。`,
-            });
-          } else if (rule === "not-as-input") {
-            const at = inputUse(call, fnPath, isHook);
+          } else {
+            const at = inputUse(result, fnPath, isHook);
             if (at) {
               const l = at.loc?.start;
               findings.push({
@@ -1052,21 +1024,8 @@ function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion }
       findings.push(...droppedMemoFindings({ ...f, file }, { inLoop }));
     }
     if (!files.length) return { findings };
-    const wholeByFile = new Map();
-    for (const fn of detected.functions) {
-      if (!fn.file || fn.outcome !== "CompileSuccess" || !fn.wholeDeps?.length) continue;
-      const key = path.resolve(fn.file);
-      wholeByFile.set(key, [...(wholeByFile.get(key) ?? []), ...fn.wholeDeps]);
-    }
     for (const file of files.map((f) => path.resolve(f))) {
-      findings.push(
-        ...analyzeFile(babel, file, astFor(file), {
-          contracts,
-          aliases,
-          outcomes,
-          wholeDeps: wholeByFile.get(file) ?? [],
-        }),
-      );
+      findings.push(...analyzeFile(babel, file, astFor(file), { contracts, aliases, outcomes }));
     }
     findings.sort(
       (a, b) =>
