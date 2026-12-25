@@ -1,8 +1,10 @@
 import { transform, transformSync } from "../compiler/index.js";
 import { compilerOptions, lintOptions } from "./options.mjs";
 
-function transformOptions(options, { sourcemap = false, memoIr = false } = {}) {
+function transformOptions(filename, options, { sourcemap = false, memoIr = false } = {}) {
   return {
+    // A .cts file using ESM exports needs an ESM runtime import in Vite's browser bundle.
+    sourceType: filename.endsWith(".cts") ? "unambiguous" : undefined,
     // Vite and the analysis tools handle JSX after the Compiler.
     jsx: "preserve",
     sourcemap,
@@ -120,7 +122,11 @@ function compilerEvents(source, result) {
 }
 
 export function compileSource(filename, source, options) {
-  const result = transformSync(filename, source, transformOptions(compilerOptions, options));
+  const result = transformSync(
+    filename,
+    source,
+    transformOptions(filename, compilerOptions, options),
+  );
   return {
     events: compilerEvents(source, result),
     code: result.fatal ? undefined : result.code,
@@ -132,7 +138,7 @@ export async function compileModule(filename, source) {
   const result = await transform(
     filename,
     source,
-    transformOptions(compilerOptions, { sourcemap: true, memoIr: true }),
+    transformOptions(filename, compilerOptions, { sourcemap: true, memoIr: true }),
   );
   return {
     events: compilerEvents(source, result),
@@ -143,7 +149,7 @@ export async function compileModule(filename, source) {
 
 /** Diagnostics for the Compiler rules of eslint-plugin-react-hooks. */
 export function lintSource(filename, source) {
-  const result = transformSync(filename, source, transformOptions(lintOptions));
+  const result = transformSync(filename, source, transformOptions(filename, lintOptions));
   const locate = labelLocator(source, locator(source));
   return result.errors.map((error) => ({
     category: error.code?.name ?? null,

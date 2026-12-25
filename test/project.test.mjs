@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { build, createServer } from "vite";
 import { compileSource } from "../src/compile.mjs";
-import { loadProject } from "../src/project.mjs";
+import { loadProject, sourcePattern } from "../src/project.mjs";
 import { reactCompiler } from "../src/vite.mjs";
 import { oxlint, withProject } from "./oxlint.mjs";
 
@@ -258,5 +258,122 @@ test("the dev server rejects dropped memoization in client and SSR requests", as
     } finally {
       await server.close();
     }
+  });
+});
+
+test("both checks follow every implementation in conditional and fallback bindings", async () => {
+  const code = `declare const preview: boolean;
+declare const fallback: (() => unknown) | null;
+const View = preview ? () => <p/> : () => <div/>;
+const useData = fallback ?? (() => ({}));
+const useChoice = preview ? (() => useOther()) : (() => ({}));
+const good = () => { "use memo"; return {}; };
+const bad = () => ({});
+export const useAlias = preview ? good : (bad satisfies Function);
+export function App() { useData(); useChoice(); return <View/>; }
+const ordinary = preview ? () => ({}) : () => ({});
+declare function useOther(): unknown;`;
+  const reports = oxlint({ "a.tsx": code }).filter((m) => m.rule === "require-compilation");
+  const missing = [
+    [3, "View"],
+    [3, "View"],
+    [4, "useData"],
+    [5, "useChoice"],
+    [5, "useChoice"],
+    [7, "useAlias"],
+  ];
+  assert.deepEqual(reports.map((m) => [m.line, m.message.match(/`(\w+)`/)?.[1]]).sort(), missing);
+  await assert.rejects(bundle(code), (error) => {
+    const rejected = Array.from(
+      error.message.matchAll(/a\.tsx:(\d+):\d+ \[Unselected\] (\w+)/g),
+      (m) => [Number(m[1]), m[2]],
+    );
+    assert.deepEqual(rejected.sort(), missing);
+    return true;
+  });
+});
+
+test("Oxlint and Vite check mts and cts modules alongside a compiled component", async () => {
+  for (const ext of ["mts", "cts"]) {
+    const name = "data." + ext;
+    const app = `import {useData} from "./${name}";
+export function App(){ const data = useData(); return <p>{data.a}</p>; }`;
+    const files = { [name]: "export function useData(){ return {a:1}; }" };
+    assert.deepEqual(
+      oxlint(files).map((m) => m.rule),
+      ["require-compilation"],
+    );
+    await assert.rejects(
+      bundle(app, { files }),
+      new RegExp("data\\." + ext + ":1:8 \\[Unselected\\] useData"),
+    );
+    files[name] = 'export function useData(){ "use memo"; return {a:1}; }';
+    assert.deepEqual(oxlint(files), []);
+    const code = await bundle(app, { files });
+    assert.match(code, /from "react\/compiler-runtime"/);
+    assert.doesNotMatch(code, /typeof require/);
+  }
+});
+
+test("a CommonJS cts file keeps its CommonJS runtime reference", () => {
+  const { code, events } = compileSource(
+    "data.cts",
+    'function useData(n) { "use memo"; return {n}; } module.exports = {useData};',
+  );
+  assert.equal(events[0].kind, "CompileSuccess");
+  assert.match(code, /require\("react\/compiler-runtime"\)/);
+  assert.match(code, /module\.exports/);
+});
+
+test("the preset and the Vite transform skip declarations in all module formats", () => {
+  const files = Object.fromEntries(
+    ["ts", "mts", "cts"].map((ext) => [
+      `types.d.${ext}`,
+      "export declare function useData(): unknown;",
+    ]),
+  );
+  const pattern = sourcePattern({ directories: ["src"] }, "/project");
+  for (const name of Object.keys(files)) assert.ok(!pattern.test("/project/src/" + name));
+  assert.deepEqual(oxlint(files), []);
+});
+
+test("project validation identifies invalid hook contracts down to the field", () => {
+  for (const [contract, field] of [
+    [{ returns: "unstabel" }, /returns.*unstable/],
+    [{ return: "stable" }, /return/],
+    [{ returns: "unstable", props: { items: { returns: "wrong" } } }, /props.*items.*returns/],
+    [{ returns: "args" }, /args/],
+    [{ returns: "args", args: [-1] }, /args/],
+    [{ returns: "unstable", props: [] }, /props/],
+  ]) {
+    withProject({}, { contracts: { "ui#useItems": contract } }, (root) => {
+      assert.throws(
+        () => loadProject(root),
+        (error) => {
+          assert.match(error.message, /react-memo\.config\.json.*contracts.*ui#useItems/);
+          assert.match(error.message, field);
+          return true;
+        },
+      );
+    });
+  }
+  withProject({}, { contracts: { "ui#useItems": { returns: "args", args: [0, 2] } } }, (root) => {
+    assert.deepEqual(loadProject(root).contracts["ui#useItems"].args, [0, 2]);
+  });
+});
+
+test("JSX across files resolves both alternatives of a logical expression", async () => {
+  const app = 'import {view as View} from "./other"; export function App(){return <View/>;}';
+  const files = {
+    "other.tsx": `declare const flag: boolean;
+export const view = (flag && (() => <p/>)) || (() => <span/>);`,
+  };
+  await assert.rejects(bundle(app, { files }), (error) => {
+    assert.equal(
+      error.message.match(/other\.tsx:2:\d+ \[Unselected\] View/g)?.length,
+      2,
+      error.message,
+    );
+    return true;
   });
 });

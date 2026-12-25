@@ -17,6 +17,7 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 
 ```json
 {
+  "$schema": "./node_modules/react-memo-lint/react-memo.schema.json",
   "directories": ["src"],
   "tsconfig": "tsconfig.json",
   "aliases": { "@/": "src/" },
@@ -28,6 +29,8 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
   }
 }
 ```
+
+`$schema` はエディタで補完や入力チェックを使うための任意の指定。省略しても Oxlint と Vite は設定の読み込み時に[同じスキーマ](react-memo.schema.json)で検証する。例えば `returns` に `"unstabel"` と書くと、該当する設定の位置と指定できる値を表示して停止する。
 
 | 項目          | 内容                                                                                        |
 | ------------- | ------------------------------------------------------------------------------------------- |
@@ -68,7 +71,7 @@ Oxlint と Vite は同じ基準でコンパイル候補を探し、実際の Com
 
 Oxlint は設定したディレクトリを lint する。診断の読み方と修正例は[報告ごとの直し方](docs/memo-lint.md)を参照。
 
-Vite は設定したディレクトリ内で実際に変換する `.ts` と `.tsx` を検査する。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
+Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`、`.cts` を対象とし、宣言ファイル（`.d.ts`、`.d.mts`、`.d.cts`）を除く。Vite が検査するのは実際に変換するファイルに限る。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Vitest の SSR 変換や Storybook のビルドで読み込まれたときに検査される。どの環境でも読み込まれないファイルは Vite の検査対象外。
 

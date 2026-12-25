@@ -1,4 +1,4 @@
-import { loadProject } from "./project.mjs";
+import { declarationExtensions, loadProject, sourceExtensions } from "./project.mjs";
 import plugin from "./oxlint.mjs";
 
 // Leave opt-in checks and rules for maintaining manual memos out of the preset.
@@ -18,8 +18,8 @@ const optional = [
 export function reactMemoLint({ root = process.cwd(), rules = {} } = {}) {
   const { directories } = loadProject(root);
   return {
-    files: directories.map((dir) => `${dir}/**/*.{ts,tsx,mts,cts}`),
-    excludeFiles: ["**/*.d.ts"],
+    files: directories.map((dir) => `${dir}/**/*.{${sourceExtensions.join(",")}}`),
+    excludeFiles: declarationExtensions.map((ext) => `**/*.d.${ext}`),
     jsPlugins: ["react-memo-lint/oxlint"],
     rules: {
       ...Object.fromEntries(

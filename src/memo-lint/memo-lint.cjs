@@ -501,12 +501,22 @@ function outerExpression(p) {
   return p;
 }
 
+function isValueBranch(p) {
+  const parent = p.parentPath;
+  return (
+    (parent.isConditionalExpression() && parent.node.test !== p.node) ||
+    (parent.isLogicalExpression() &&
+      (parent.node.operator !== "&&" || parent.node.right === p.node))
+  );
+}
+
 function bindingExpression(p) {
   let cur = outerExpression(p);
   while (
-    cur.parentPath.isCallExpression() &&
-    cur.parent.arguments[0] === cur.node &&
-    WRAPPERS.has(cur.parent.callee.name ?? cur.parent.callee.property?.name)
+    isValueBranch(cur) ||
+    (cur.parentPath.isCallExpression() &&
+      cur.parent.arguments[0] === cur.node &&
+      WRAPPERS.has(cur.parent.callee.name ?? cur.parent.callee.property?.name))
   ) {
     cur = outerExpression(cur.parentPath);
   }
@@ -556,6 +566,32 @@ function destructuringViolation(result) {
   if (id.type === "Identifier") return { node: id, kind: "destructure-result" };
   const rest = (id.properties ?? id.elements ?? []).find((item) => item?.type === "RestElement");
   if (rest) return { node: rest, kind: "rest-result" };
+}
+
+// A computed property is only traceable when its key is a literal.
+function staticKey(node) {
+  const key = node.key ?? node.property;
+  if (!node.computed && key.type === "Identifier") return key.name;
+  if (key.type === "StringLiteral" || key.type === "NumericLiteral") return String(key.value);
+}
+
+// Consume only the properties that were added by local object/array literals.
+// Once the path is empty, reading items.length no longer passes items itself.
+function projectedBinding(id, keys) {
+  while (id && id.type !== "Identifier") {
+    if (id.type === "AssignmentPattern") {
+      id = id.left;
+      continue;
+    }
+    const key = keys.pop();
+    if (key === undefined) return;
+    if (id.type === "ObjectPattern") {
+      id = id.properties.find((p) => p.type === "ObjectProperty" && staticKey(p) === key)?.value;
+    } else if (id.type === "ArrayPattern" && /^\d+$/.test(key)) {
+      id = id.elements[Number(key)];
+    } else return;
+  }
+  return id;
 }
 
 function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
@@ -634,10 +670,19 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
   }
 
   function references(scope, id, fnPath) {
-    if (id.type !== "Identifier") return [];
+    if (id?.type !== "Identifier") return [];
     const binding = scope.getBinding(id.name);
-    if (!binding?.constant) return [];
-    return binding.referencePaths.filter((ref) => ref.getFunctionParent() === fnPath);
+    if (!binding) return [];
+    const firstWrite = binding.constantViolations.reduce(
+      (start, write) => Math.min(start, write.node.start),
+      Infinity,
+    );
+    return binding.referencePaths.filter(
+      (ref) =>
+        ref.node.start >= binding.path.node.end &&
+        ref.node.start < firstWrite &&
+        ref.getFunctionParent() === fnPath,
+    );
   }
 
   // 分割後も、個別に unstable と契約された要素には入力の検査が必要。
@@ -649,7 +694,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       let key = i;
       let binding = entry;
       if (entry.type === "ObjectProperty") {
-        key = entry.computed ? entry.key.value : (entry.key.name ?? entry.key.value);
+        key = staticKey(entry);
         binding = entry.value;
       }
       const prop = key == null ? props["*"] : (props[key] ?? props["*"]);
@@ -662,30 +707,52 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
   // 同じ参照が渡る経路だけをたどる。子の props やコールバック内の参照、
   // プロパティの読み取りや計算の結果には、元の値の契約を引き継がない。
-  function checkHookInputs(pending, hook, fnPath, name, contract, suffix = "") {
+  function checkHookInputs(roots, hook, fnPath, name, contract, suffix = "") {
     const source = `${hook}()${suffix}`;
     const reason = contract.reason ? `（${contract.reason}）` : "";
-    const seen = new Set();
-    for (const ref of pending) {
+    const pending = roots.map((ref) => ({ ref, path: [] }));
+    const reported = new Set();
+    const visited = new Set();
+    for (const { ref, path } of pending) {
+      const keys = [...path];
       let value = outerExpression(ref);
       while (value !== fnPath) {
         const parent = value.parentPath;
-        if (seen.has(parent.node)) break;
         if (parent.isVariableDeclarator() && parent.node.init === value.node) {
-          seen.add(parent.node);
-          pending.push(...references(parent.scope, parent.node.id, fnPath));
+          const id = projectedBinding(parent.node.id, keys);
+          if (!id) break;
+          const key = id.start + ":" + JSON.stringify(keys);
+          if (visited.has(key)) break;
+          visited.add(key);
+          for (const use of references(parent.scope, id, fnPath))
+            pending.push({ ref: use, path: keys });
           break;
         }
-        // 配列やオブジェクトに入れて渡す場合も、要素の参照は変わらない。
+        // Track the path from the enclosing container back to the original reference.
+        if (parent.isObjectProperty() && parent.node.value === value.node) {
+          keys.push(staticKey(parent.node));
+          value = outerExpression(parent.parentPath);
+          continue;
+        }
+        if (parent.isArrayExpression()) {
+          const index = value.key;
+          const unknown = parent.node.elements
+            .slice(0, index)
+            .some((item) => item?.type === "SpreadElement");
+          keys.push(unknown ? undefined : String(index));
+          value = outerExpression(parent);
+          continue;
+        }
         if (
-          parent.isArrayExpression() ||
-          parent.isObjectExpression() ||
-          (parent.isObjectProperty() && parent.node.value === value.node) ||
-          (parent.isConditionalExpression() && parent.node.test !== value.node) ||
-          (parent.isLogicalExpression() &&
-            (parent.node.operator !== "&&" || parent.node.right === value.node)) ||
-          parent.isSpreadElement()
+          (parent.isMemberExpression() || parent.isOptionalMemberExpression()) &&
+          parent.node.object === value.node
         ) {
+          const key = staticKey(parent.node);
+          if (key === undefined || key !== keys.pop()) break;
+          value = outerExpression(parent);
+          continue;
+        }
+        if (parent.isObjectExpression() || isValueBranch(value) || parent.isSpreadElement()) {
           value = outerExpression(parent);
           continue;
         }
@@ -700,8 +767,8 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
             (parent === fnPath &&
               fnPath.isArrowFunctionExpression() &&
               fnPath.node.body === value.node));
-        if (!isHookName(target) && !forwarded) break;
-        seen.add(parent.node);
+        if ((!isHookName(target) && !forwarded) || reported.has(parent.node)) break;
+        reported.add(parent.node);
         const loc = ref.node.loc.start;
         const receiver = forwarded ? name : target;
         findings.push({

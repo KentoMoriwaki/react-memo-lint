@@ -498,3 +498,61 @@ export function Parent() {
     [8, input],
   ]);
 });
+
+test("hook inputs retain the identity of a value extracted from a local container", () => {
+  const reports = oxlint(
+    {
+      "boxed.tsx": `import {useItems} from "./data";
+export function Parent({id}) {
+  const items = useItems();
+  const data = {items, id};
+  useTrack(data.items);
+  useTrack(data.id);
+  const alias = data;
+  useTrack(alias["items"]);
+  const nested = {inner: [data, id]};
+  useTrack(nested.inner[0].items);
+  useTrack(nested.inner[1]);
+  const {items: list} = data;
+  useTrack(list);
+  useTrack(data.items.length);
+  const twice = {first: items, second: items};
+  useTrack(twice.second);
+  useTrack(twice.first, twice.second);
+  const {inner: [{items: selected}]} = nested;
+  useTrack(selected);
+  let current = data.items;
+  useTrack(current);
+  current = id;
+  useTrack(current);
+  useTrack(data?.items);
+  useTrack(data?.id);
+  return <Child items={data.items} />;
+}`,
+    },
+    { contracts: { "./data#useItems": { returns: "unstable" } } },
+  );
+  assert.deepEqual(
+    reports
+      .filter((r) => r.rule === "no-unstable-hook-input")
+      .map((r) => r.line)
+      .sort((a, b) => a - b),
+    [5, 8, 10, 13, 16, 17, 19, 21, 24],
+  );
+});
+
+test("hook input checks apply to conditional components even with explicit compilation", () => {
+  const reports = oxlint(
+    {
+      "view.tsx": `import {useItems} from "./data";
+export const View = flag
+  ? () => { "use memo"; useTrack(useItems()); return <p/>; }
+  : () => { "use memo"; return <Child items={useItems()}/>; };`,
+    },
+    { contracts: { "./data#useItems": { returns: "unstable" } } },
+  );
+  assert.deepEqual(
+    reports.filter((r) => r.rule === "no-unstable-hook-input").map((r) => r.line),
+    [3],
+  );
+});

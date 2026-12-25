@@ -36,10 +36,25 @@ function unwrap(node) {
   return node;
 }
 
-// Resolve the binding outside type annotations, but match outcomes at the function itself.
+// Only value branches can supply the function. In a && b, a function in a
+// would be truthy, so the expression could only return the function in b.
+function branches(node) {
+  if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse];
+  if (!ts.isBinaryExpression(node)) return;
+  switch (node.operatorToken.kind) {
+    case ts.SyntaxKind.QuestionQuestionToken:
+    case ts.SyntaxKind.BarBarToken:
+      return [node.left, node.right];
+    case ts.SyntaxKind.AmpersandAmpersandToken:
+      return [node.right];
+  }
+}
+
+// Follow the binding outwards but match outcomes at the function itself.
 function bindingExpression(node) {
   while (
     isWrapper(node.parent) ||
+    branches(node.parent)?.includes(node) ||
     (ts.isCallExpression(node.parent) &&
       node.parent.arguments[0] === node &&
       ["memo", "forwardRef"].includes(nameOf(node.parent.expression)))
@@ -109,50 +124,46 @@ export function targetsIn(program, filename) {
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     return symbol;
   }
-  function functionForSymbol(symbol, seen = new Set()) {
+  // A binding can resolve to several implementations. Visit every possible
+  // value, including aliases across modules, but never revisit a symbol in a cycle.
+  function addImplementations(expression, name, seen = new Set()) {
+    const node = unwrap(expression);
+    if (isFunction(node)) return add(node, name);
+    const choices = branches(node);
+    if (choices) {
+      for (const choice of choices) addImplementations(choice, name, seen);
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ["memo", "forwardRef"].includes(nameOf(node.expression)) &&
+      node.arguments[0]
+    )
+      return addImplementations(node.arguments[0], name, seen);
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return;
+    const symbol = resolveSymbol(node);
     if (!symbol || seen.has(symbol)) return;
     seen.add(symbol);
     for (const declaration of symbol.declarations ?? []) {
-      if (isFunction(declaration) && declaration.body) return declaration;
-      if (
-        ((ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
-          declaration.initializer) ||
-        ts.isExportAssignment(declaration)
-      ) {
-        const init = unwrap(declaration.initializer ?? declaration.expression);
-        if (isFunction(init)) return init;
-        if (ts.isIdentifier(init) || ts.isPropertyAccessExpression(init)) {
-          const resolved = functionForSymbol(resolveSymbol(init), seen);
-          if (resolved) return resolved;
-        }
-        if (
-          ts.isCallExpression(init) &&
-          ["memo", "forwardRef"].includes(nameOf(init.expression)) &&
-          init.arguments[0]
-        ) {
-          const inner = unwrap(init.arguments[0]);
-          if (isFunction(inner)) return inner;
-          const resolved = functionForSymbol(resolveSymbol(inner), seen);
-          if (resolved) return resolved;
-        }
-      }
+      if (isFunction(declaration)) add(declaration, name);
+      else if (
+        (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
+        declaration.initializer
+      )
+        addImplementations(declaration.initializer, name, seen);
+      else if (ts.isExportAssignment(declaration))
+        addImplementations(declaration.expression, name, seen);
     }
   }
   function visit(node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const fn = functionForSymbol(resolveSymbol(node.tagName));
-      if (fn) add(fn, node.tagName.getText(source));
+      addImplementations(node.tagName, node.tagName.getText(source));
     }
     // Resolve aliases to their implementation. Matching the alias declaration
     // against the Compiler would always report it as unselected.
     if ((ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node)) && node.initializer) {
       const name = nameOf(node.name);
-      if (hookName(name) || componentName(name)) {
-        const init = unwrap(node.initializer);
-        if (ts.isIdentifier(init) || ts.isPropertyAccessExpression(init)) {
-          add(functionForSymbol(resolveSymbol(init)), name);
-        }
-      }
+      if (hookName(name) || componentName(name)) addImplementations(node.initializer, name);
     }
     if (
       (ts.isExportSpecifier(node) || ts.isImportSpecifier(node)) &&
@@ -161,7 +172,7 @@ export function targetsIn(program, filename) {
     ) {
       const name = nameOf(node.name);
       if (hookName(name) || (ts.isExportSpecifier(node) && componentName(name)))
-        add(functionForSymbol(resolveSymbol(node.name)), name);
+        addImplementations(node.name, name);
     }
     if (isFunction(node) && node.body) {
       const expression = bindingExpression(node);
