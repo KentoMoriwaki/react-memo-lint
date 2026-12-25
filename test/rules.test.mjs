@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, test } from "node:test";
 import { RuleTester } from "oxlint/plugins-dev";
-import ts from "typescript";
+import * as ts from "typescript/sync";
 import { classifyEvent, compileSource, unselectedTargets } from "../dist/compile.js";
+import { programFor } from "../dist/types.js";
 import { targetsIn } from "../dist/inventory.js";
 import { perText } from "../dist/per-text.js";
 import { rules } from "../dist/rules.js";
@@ -265,6 +266,7 @@ test("lint and build agree on representative code", () => {
 
 test("coverage catches missing selection but not exported successful functions, explicit skips or ordinary functions", () => {
   const dir = mkdtempSync(join(tmpdir(), "react-memo-lint-"));
+  const api = new ts.API();
   try {
     const f = join(dir, "fixture.tsx");
     const other = join(dir, "other.tsx");
@@ -278,7 +280,7 @@ export class Boundary { render() { return <div/>; } }`;
     const otherCode = "export function Missing() { return null; }";
     writeFileSync(f, code);
     writeFileSync(other, otherCode);
-    const program = ts.createProgram([f, other], {
+    const program = api.createProgram([f, other], {
       jsx: ts.JsxEmit.Preserve,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       module: ts.ModuleKind.ESNext,
@@ -301,8 +303,50 @@ export class Boundary { render() { return <div/>; } }`;
       ["Mapped", "Missing", "useValue"],
     );
   } finally {
+    api.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("native snapshots reuse unchanged text and keep unsaved edits when a file is added", () => {
+  withProject({ "data.ts": "export const value = 0;" }, {}, (root) => {
+    const data = join(root, "src/data.ts");
+    const view = join(root, "src/view.tsx");
+    const text = "export const value = 'edited';";
+    const first = programFor(data, text);
+    assert.equal(programFor(data, text), first);
+    const code = 'import { value } from "./data"; export const copy = value;';
+    const added = programFor(view, code);
+    assert.equal(added.id, first.id);
+    assert.equal(added.getSourceFile(data).text, text);
+    function copyType() {
+      const program = programFor(view, code);
+      const value =
+        program.getSourceFile(view).statements[1].declarationList.declarations[0].initializer;
+      return program.getProject().checker.getTypeAtLocation(value).flags;
+    }
+    assert.ok(copyType() & ts.TypeFlags.StringLike);
+    const updated = programFor(data, "export const value = 42;");
+    assert.equal(updated.id, first.id);
+    assert.equal(updated.getSourceFile(view).text, code);
+    assert.ok(copyType() & ts.TypeFlags.NumberLike);
+  });
+});
+
+test("typed dependencies distinguish refs from ordinary props with a current property", () => {
+  const reports = oxlint({
+    "view.tsx": `import { useEffect } from "react";
+interface RefObject<T> { current: T }
+export function View({ref, plain}: {ref: RefObject<number>, plain: {current: number}}) {
+  useEffect(() => {}, [plain.current,
+    ref.current]);
+  return null;
+}`,
+  });
+  assert.deepEqual(
+    reports.filter((r) => r.rule === "no-effect-derived-dependencies").map((r) => r.line),
+    [5],
+  );
 });
 
 test("typed JSX map distinguishes primitive-returning calls, new references, and existing ones", () => {

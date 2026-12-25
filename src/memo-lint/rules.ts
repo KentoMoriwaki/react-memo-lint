@@ -1,5 +1,5 @@
 import type { CreateRule, Context } from "@oxlint/plugins";
-import type ts from "typescript";
+import type { Program } from "typescript/sync";
 import type { EventLocation } from "../compile.js";
 import { dirname, resolve } from "node:path";
 import { hookName } from "../ast.js";
@@ -13,7 +13,7 @@ import { analyze } from "./analyze.js";
 
 // Oxlint can only report positions in the current text. Vite also correlates
 // targets in other modules once both sources have actually been transformed.
-export function selectionFindings(program: ts.Program, file: string, events: EventLocation[]) {
+export function selectionFindings(program: Program, file: string, events: EventLocation[]) {
   const targets = targetsIn(program, file).filter(
     (target) => target.file === file && !target.optOut,
   );

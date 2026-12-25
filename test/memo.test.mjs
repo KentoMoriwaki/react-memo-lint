@@ -9,7 +9,8 @@ import { compileSource } from "../dist/compile.js";
 import * as memoLint from "../dist/memo-lint/memo-lint.js";
 import { replay } from "../dist/memo-lint/replay.js";
 import { memoRules, selectionFindings } from "../dist/memo-lint/rules.js";
-import { loadProgram } from "../dist/types.js";
+import { API } from "typescript/sync";
+import { createFileSystemLayer } from "typescript/fs";
 import { oxlint } from "./oxlint.mjs";
 
 const contracts = {
@@ -117,12 +118,12 @@ const compiled = new Map();
 function lint() {
   const linter = memoLint.createMemoLint({ babel, contracts });
   const files = Object.keys(sources).map((name) => `/${name}`);
-  const program = loadProgram(
-    { fileNames: files, options: { noLib: true, types: [] } },
-    files,
-    undefined,
-    (file) => sources[basename(file)],
-  );
+  const api = new API();
+  const snapshot = api.createSnapshot({
+    fileSystem: createFileSystemLayer(files.map((file) => [file, sources[basename(file)]])),
+    createPrograms: [{ rootFiles: files, compilerOptions: { noLib: true, types: [] } }],
+  });
+  const program = snapshot.operation.createdPrograms[0];
   const selection = [];
   for (const [name, source] of Object.entries(sources)) {
     const { events } = compileSource(`/${name}`, source, { memoIr: true });
@@ -137,6 +138,8 @@ function lint() {
       new Set(events.filter((e) => e.kind === "CompileSuccess").map((e) => e.fnName)),
     );
   }
+  snapshot.dispose();
+  api.close();
   return linter
     .result({
       files,

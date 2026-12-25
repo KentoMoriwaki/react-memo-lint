@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import ts from "typescript";
+import { Program } from "typescript/sync";
 import { build, createServer } from "vite";
+import { checkCoverage } from "../dist/coverage.js";
 import { compileSource } from "../dist/compile.js";
 import { loadProject, sourcePattern } from "../dist/project.js";
 import { reactCompiler } from "react-memo-lint/vite";
@@ -270,9 +271,7 @@ test("a build creates one Program for a tsconfig even when an earlier plugin edi
   const files = Object.fromEntries(
     names.map((name) => [name + ".tsx", counter.replace("Counter", name)]),
   );
-  // Every new Program reads this tsconfig root from disk exactly once.
-  files["probe.ts"] = "export const value = 1;";
-  const read = t.mock.method(ts.sys, "readFile");
+  const projects = t.mock.method(Program.prototype, "getProject");
   const code = await bundle(
     names.map((name) => `export { ${name} } from "./${name}";`).join("\n"),
     {
@@ -290,10 +289,34 @@ test("a build creates one Program for a tsconfig even when an earlier plugin edi
     },
   );
   assert.equal(code.match(/__docgenInfo/g)?.length, names.length);
-  assert.equal(
-    read.mock.calls.filter(({ arguments: [path] }) => path.endsWith("/src/probe.ts")).length,
-    1,
-  );
+  assert.equal(new Set(projects.mock.calls.map((call) => call.this)).size, 1);
+});
+
+test("build coverage shares transformed sources across tsconfigs and resolves aliases", () => {
+  const files = {
+    "app.tsx":
+      'import { child as Child } from "./child"; export function App() { return <Child/>; }',
+    "child.tsx": "export function child() { return null; }",
+    "app.json": JSON.stringify({
+      compilerOptions: { jsx: "preserve", types: [] },
+      files: ["app.tsx"],
+    }),
+    "child.json": JSON.stringify({
+      compilerOptions: { jsx: "preserve", types: [] },
+      files: ["child.tsx"],
+    }),
+  };
+  withProject(files, { tsconfig: ["src/app.json", "src/child.json"] }, (root) => {
+    const app = join(root, "src/app.tsx");
+    const child = join(root, "src/child.tsx");
+    const inputs = new Map([
+      [app, { source: files["app.tsx"], locations: compileSource(app, files["app.tsx"]).events }],
+      [child, { source: "// 編集中 📝\n" + files["child.tsx"], locations: [] }],
+    ]);
+    assert.deepEqual(checkCoverage(loadProject(root), inputs), [
+      { file: child, name: "Child", line: 2, column: 7, optOut: false },
+    ]);
+  });
 });
 
 test("the dev server rejects dropped memoization in client and SSR requests", async () => {
