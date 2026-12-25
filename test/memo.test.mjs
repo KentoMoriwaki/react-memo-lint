@@ -8,7 +8,8 @@ import babel from "@babel/core";
 import { compileSource } from "../src/compile.mjs";
 import memoLint from "../src/memo-lint/memo-lint.cjs";
 import { replay } from "../src/memo-lint/replay.mjs";
-import { memoRules } from "../src/memo-lint/rules.mjs";
+import { memoRules, selectionFindings } from "../src/memo-lint/rules.mjs";
+import { loadProgram } from "../src/types.mjs";
 import { oxlint } from "./oxlint.mjs";
 
 const contracts = {
@@ -70,6 +71,7 @@ const expected = {
     Loading: ["require-compilation/not-selected"],
     ObservedInner: ["require-compilation/not-selected"],
     "(anonymous)": ["require-compilation/not-selected"],
+    Empty: ["require-compilation/not-selected"],
     "panes.waiting": ["require-compilation/not-selected"],
   },
   "selection-after.tsx": {},
@@ -114,9 +116,18 @@ const optOuts = {
 const compiled = new Map();
 function lint() {
   const linter = memoLint.createMemoLint({ babel, contracts });
+  const files = Object.keys(sources).map((name) => `/${name}`);
+  const program = loadProgram(
+    { fileNames: files, options: { noLib: true, types: [] } },
+    files[0],
+    undefined,
+    (file) => sources[basename(file)],
+  );
+  const selection = [];
   for (const [name, source] of Object.entries(sources)) {
     const { events } = compileSource(`/${name}`, source, { memoIr: true });
     replay(`/${name}`, events, linter.logger);
+    selection.push(...selectionFindings(program, `/${name}`, events));
     assert.deepEqual(
       events.filter((e) => e.kind === "CompileSkip").map((e) => e.fnName),
       optOuts[name] ?? [],
@@ -126,16 +137,18 @@ function lint() {
       new Set(events.filter((e) => e.kind === "CompileSuccess").map((e) => e.fnName)),
     );
   }
-  return linter.result({
-    files: Object.keys(sources).map((name) => `/${name}`),
-    astFor: (file) =>
-      babel.parseSync(sources[basename(file)], {
-        filename: file,
-        babelrc: false,
-        configFile: false,
-        parserOpts: { plugins: ["typescript", "jsx"] },
-      }),
-  }).findings;
+  return linter
+    .result({
+      files,
+      astFor: (file) =>
+        babel.parseSync(sources[basename(file)], {
+          filename: file,
+          babelrc: false,
+          configFile: false,
+          parserOpts: { plugins: ["typescript", "jsx"] },
+        }),
+    })
+    .findings.concat(selection);
 }
 const findings = lint();
 

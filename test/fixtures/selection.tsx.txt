@@ -14,7 +14,7 @@ export const Observed = observer(function ObservedInner({ n }) {
   return <div>{n + x}</div>;
 });
 
-// JSX で component として使うが、名前が小文字。Empty は JSX も hook もないので報告しない
+// JSX で使う小文字のプロパティと、null だけを返すコンポーネント
 export const panes = {
   waiting: () => <div>Waiting</div>,
   Empty: () => null,

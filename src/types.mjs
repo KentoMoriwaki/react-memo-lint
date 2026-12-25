@@ -6,7 +6,7 @@ import { findProject } from "./project.mjs";
 // Oxlint's JS rules have no type information. Resolve only the expressions that
 // need it, with the same TypeScript projects as the Vite plugin.
 const programs = new Map();
-function programFor(filename, text) {
+export function programFor(filename, text) {
   const project = findProject(dirname(filename));
   const config = project && configFor(project, filename);
   const key = config?.path ?? "";

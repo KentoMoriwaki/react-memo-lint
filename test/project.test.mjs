@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build, createServer } from "vite";
+import { compileSource } from "../src/compile.mjs";
 import { loadProject } from "../src/project.mjs";
 import { reactCompiler } from "../src/vite.mjs";
 import { oxlint, withProject } from "./oxlint.mjs";
@@ -106,16 +107,102 @@ declare function useOther(): unknown;`;
   });
 });
 
+test("both checks find hooks and components independently of what the Compiler selected", async () => {
+  const code = `export const hooks = { useData: () => ({}), useList() { return []; } };
+export const views = { Loading: () => <p/>, Empty: () => null };
+export function outer() { function useNested() { return {}; } return useNested; }
+function read() { return {}; }
+export const useAlias = read;
+export const Observed = observer(() => <div/>);
+export const useFactory = () => () => { "use memo"; return {}; };
+export function App() { return <><views.Empty/><views.Empty/></>; }
+export function useView() { return <p/>; }
+export function useZero() { return useExternal(); }
+export function useExplicit() { "use memo"; return {}; }
+export const ordinary = () => ({});
+declare function useExternal(): unknown;`;
+  const missing = [
+    "useData",
+    "useList",
+    "Loading",
+    "Empty",
+    "useNested",
+    "useAlias",
+    "Observed",
+    "useFactory",
+  ];
+  const reports = oxlint({ "a.tsx": code }).filter((r) => r.rule === "require-compilation");
+  assert.deepEqual(
+    reports.map((r) => r.message.match(/`([^`]+)`/)?.[1]).sort(),
+    [...missing].sort(),
+  );
+  await assert.rejects(bundle(code), (error) => {
+    const names = Array.from(error.message.matchAll(/\[Unselected\] (\w+)/g), (match) => match[1]);
+    assert.deepEqual(names.sort(), [...missing].sort());
+    return true;
+  });
+});
+
+test("unselected, rejected, explicitly excluded and zero-slot functions stay distinct", async () => {
+  const code = `export function useData() { return {}; }
+export function useBail(obj) { obj.x = 1; return <p>{obj.x}</p>; }
+export function useOff() { "use no memo"; return {}; }
+export function useSkip() { "use no memo"; return <div/>; }
+export function useZero() { return useOther(); }
+export function useView() { return <div/>; }
+export const useTwice = useData;`;
+  const { events } = compileSource("a.tsx", code, { memoIr: true });
+  assert.deepEqual(
+    events.map((e) => [e.fnLoc.start.line, e.kind]),
+    [
+      [2, "CompileError"],
+      [4, "CompileSkip"],
+      [5, "CompileSuccess"],
+      [6, "CompileSuccess"],
+    ],
+  );
+  assert.equal(events[2].memoSlots, 0);
+  const reports = oxlint({ "a.tsx": code }).filter((r) =>
+    ["require-compilation", "no-bailout", "no-compiler-opt-out"].includes(r.rule),
+  );
+  assert.deepEqual(reports.map((r) => [r.line, r.rule]).sort(), [
+    [1, "require-compilation"],
+    [2, "no-bailout"],
+    [3, "no-compiler-opt-out"],
+    [4, "no-compiler-opt-out"],
+  ]);
+  await assert.rejects(
+    bundle(counter + '\nexport function useOff() { "use no memo"; return {}; }'),
+    /\[react-memo\/no-compiler-opt-out\] useOff/,
+  );
+});
+
+test("a successful inner function cannot satisfy the outer hook's selection check", async () => {
+  const code = 'export const useFactory = () => () => { "use memo"; return {}; };';
+  await assert.rejects(bundle(code), /a\.tsx:1:27 \[Unselected\] useFactory/);
+});
+
 test("Vite resolves JSX aliases across transformed modules", async () => {
   await assert.rejects(
     bundle(
-      `import { Missing as Alias } from './other';
+      `import { missing as Alias } from './other';
 export function App() { return <Alias/>; }`,
       {
-        files: { "other.tsx": "export function Missing() { return null; }" },
+        files: { "other.tsx": "export function missing() { return null; }" },
       },
     ),
-    /other\.tsx:1:8 \[Unselected\] Missing/,
+    /other\.tsx:1:8 \[Unselected\] Alias/,
+  );
+});
+
+test("Vite checks an imported hook alias at its implementation", async () => {
+  await assert.rejects(
+    bundle(
+      `import { read as useInfo } from './other';
+export function App() { return <p>{useInfo()}</p>; }`,
+      { files: { "other.tsx": "export function read() { return 0; }" } },
+    ),
+    /other\.tsx:1:8 \[Unselected\] useInfo/,
   );
 });
 
@@ -131,8 +218,9 @@ test("a dev transform checks the supplied source before buildEnd and recovers af
 
 test("JSX coverage follows edits and stays separate for each Vite environment", async () => {
   const files = {
-    "app.tsx": "import { Child } from './child'; export function App() { return <Child/>; }",
-    "child.tsx": "export function Child() { return null; }",
+    "app.tsx":
+      "import { child as Child } from './child'; export function App() { return <Child/>; }",
+    "child.tsx": "export function child() { return null; }",
   };
   await withProject(files, {}, async (root) => {
     const [plugin] = reactCompiler({ root });
@@ -144,7 +232,7 @@ test("JSX coverage follows edits and stays separate for each Vite environment", 
     await transform(ssr, "app.tsx");
     await assert.rejects(transform(client, "app.tsx"), /Unselected.*Child/);
     await assert.rejects(transform(ssr, "child.tsx"), /Unselected.*Child/);
-    await transform(client, "child.tsx", "\nexport function Child() { return <p/>; }");
+    await transform(client, "child.tsx", '\nexport function child() { "use memo"; return <p/>; }');
     await transform(client, "app.tsx", counter);
     await transform(client, "child.tsx");
   });

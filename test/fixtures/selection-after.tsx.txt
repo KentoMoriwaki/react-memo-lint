@@ -19,8 +19,11 @@ export const Observed = observer(ObservedInner);
 function PaneWaiting() {
   return <div>Waiting</div>;
 }
-// JSX も hook もない関数は、どこに置いても Compiler の対象にならない（メモ化するものがない）
-const PaneEmpty = () => null;
+// null だけを返すコンポーネントも明示的に対象にする
+function PaneEmpty() {
+  "use memo";
+  return null;
+}
 export const panes = { waiting: PaneWaiting, Empty: PaneEmpty };
 export function Panes() {
   return (

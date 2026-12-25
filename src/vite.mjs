@@ -52,8 +52,12 @@ export function reactCompiler({
         );
       }
       for (const target of coverage(filename, source, events)) {
+        const location = `${relative(workspace, target.file)}:${target.line}:${target.column + 1}`;
+        // An opt-out can also occur on a function for which no outcome was emitted.
         diagnostics.add(
-          `${relative(workspace, target.file)}:${target.line}:${target.column + 1} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
+          target.optOut
+            ? `${location} [react-memo/no-compiler-opt-out] ${target.name} が明示的に Compiler の対象から外されています。`
+            : `${location} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
         );
       }
     }

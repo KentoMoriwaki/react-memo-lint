@@ -9,8 +9,8 @@
  * - 判定は関数ごとに閉じる。関数ごとに「入力が安定なら返り値も安定」を徹底すれば、全体も安定する。
  *
  * ルール（rule / kind）
- *   require-compilation   Compiler の対象に選ばれていない
- *     hook-not-compiled     トップレベルの hook が対象になっていない
+ *   require-compilation   Compiler の対象に選ばれていない（rules.mjs で検査）
+ *     hook-not-compiled     hook が対象になっていない
  *     not-selected          Compiler が対象に選ばない位置の component / hook
  *   no-bailout            Compiler が関数のコンパイルを断念した
  *     incompatible-library  中で値を書き換える作りのライブラリ
@@ -522,26 +522,6 @@ function functionName(p, expression = bindingExpression(p)) {
   return objectKeyName(expression) ?? own;
 }
 
-/** 関数の宣言位置。'top' | 'object' | 'call' | 'other' */
-function selectionPosition(cur) {
-  const parent = cur.parentPath;
-  if (!parent) return "other";
-  if (
-    parent.isProgram() ||
-    parent.isExportNamedDeclaration() ||
-    parent.isExportDefaultDeclaration()
-  )
-    return "top";
-  if (parent.isVariableDeclarator()) {
-    const decl = parent.parentPath;
-    if (decl?.parentPath?.isProgram() || decl?.parentPath?.isExportNamedDeclaration()) return "top";
-    return "other";
-  }
-  if (parent.isObjectProperty() && parent.node.value === cur.node) return "object";
-  if (parent.isCallExpression()) return "call";
-  return "other";
-}
-
 const objectKeyName = (p) => {
   const parent = p.parentPath;
   if (parent?.isObjectProperty() && parent.node.value === p.node) {
@@ -551,35 +531,6 @@ const objectKeyName = (p) => {
   return null;
 };
 
-/** 関数の本体が JSX を返すか、hook を呼ぶか（component / hook として選ばれるべきか） */
-function rendersOrUsesHooks(fnPath) {
-  let found = false;
-  fnPath.traverse({
-    JSXElement(q) {
-      found = true;
-      q.stop();
-    },
-    JSXFragment(q) {
-      found = true;
-      q.stop();
-    },
-    CallExpression(q) {
-      const c = q.node.callee;
-      const n =
-        c.type === "Identifier"
-          ? c.name
-          : c.type === "MemberExpression" && !c.computed
-            ? c.property.name
-            : null;
-      if (isHookName(n)) {
-        found = true;
-        q.stop();
-      }
-    },
-  });
-  return found;
-}
-
 const isTopLevel = (p) => {
   let cur = p.parentPath;
   while (cur && !cur.isProgram()) {
@@ -588,12 +539,6 @@ const isTopLevel = (p) => {
   }
   return true;
 };
-
-const OPT_OUT = new Set(["use no memo", "use no forget"]);
-const optOutOf = (node) =>
-  node.body?.type === "BlockStatement"
-    ? ((node.body.directives ?? []).find((x) => OPT_OUT.has(x.value.value))?.value.value ?? null)
-    : null;
 
 function resolveImport(spec, aliases) {
   if (REACT_MODULES.has(spec)) return "react";
@@ -631,7 +576,6 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     }
   }
   const reportedNoContract = new Set();
-  const fileOptOut = ast.program.directives.some((x) => OPT_OUT.has(x.value.value));
   const failedFunctions = new Map();
 
   const calleeOf = (call) => {
@@ -716,44 +660,11 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       if (out?.kind === "error") failedFunctions.set(key, fnPath);
       if (!isTopLevel(fnPath)) return;
       const expression = bindingExpression(fnPath);
-      const position = selectionPosition(expression);
       const ownName = functionName(fnPath, expression);
       const anonymousDefault = !ownName && expression.parentPath.isExportDefaultDeclaration();
       if (!anonymousDefault && !isHookName(ownName) && !isComponentName(ownName)) return;
       const name = ownName ?? "(anonymous)";
       const isHook = isHookName(name);
-      const loc = fnPath.node.loc?.start
-        ? { line: fnPath.node.loc.start.line, column: fnPath.node.loc.start.column }
-        : null;
-
-      // 明示的な除外は no-compiler-opt-out がディレクティブの位置で報告する。
-      const unselected = !out && !fileOptOut && !optOutOf(fnPath.node);
-      const topLevelHook = isHook && position === "top";
-      if (unselected && (topLevelHook || rendersOrUsesHooks(fnPath))) {
-        const wrapper =
-          position === "call"
-            ? (expression.parent.callee.name ?? expression.parent.callee.property?.name ?? null)
-            : null;
-        const label = anonymousDefault
-          ? "default export の名前のない関数"
-          : position === "object"
-            ? `object のプロパティにある \`${name}\``
-            : position === "call"
-              ? `\`${wrapper ?? "関数"}(…)\` に直接渡した \`${name}\``
-              : `\`${name}\``;
-        findings.push({
-          rule: "require-compilation",
-          kind: topLevelHook ? "hook-not-compiled" : "not-selected",
-          file,
-          loc,
-          function: name,
-          facts: topLevelHook
-            ? {}
-            : { position: anonymousDefault ? "anonymous-default-export" : position, wrapper },
-          message: `${label} は Compiler の対象に選ばれていません。`,
-        });
-      }
-
       // Check how a hook result is received, independently of Compiler selection.
       fnPath.traverse({
         Function(inner) {
@@ -849,80 +760,6 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     });
   }
 
-  // JSX で component として使っている関数（<Foo />、<views.waiting />）の参照先が、コンパイルされていないか
-  const reported = new Set(
-    findings.filter((f) => f.kind === "not-selected").map((f) => `${f.loc?.line}:${f.loc?.column}`),
-  );
-  const resolveTag = (namePath, scopePath) => {
-    const n = namePath.node;
-    if (n.type === "JSXIdentifier") {
-      if (!/^[A-Z]/.test(n.name)) return null;
-      const b = scopePath.scope.getBinding(n.name);
-      if (!b) return null;
-      if (b.path.isFunctionDeclaration()) return { fn: b.path, label: n.name, key: n.name };
-      if (b.path.isVariableDeclarator()) {
-        const init = b.path.get("init");
-        if (init.isArrowFunctionExpression() || init.isFunctionExpression())
-          return { fn: init, label: n.name, key: n.name };
-      }
-      return null;
-    }
-    if (n.type === "JSXMemberExpression") {
-      const chain = [];
-      let cur = n;
-      while (cur.type === "JSXMemberExpression") {
-        chain.unshift(cur.property.name);
-        cur = cur.object;
-      }
-      if (cur.type !== "JSXIdentifier") return null;
-      const b = scopePath.scope.getBinding(cur.name);
-      if (!b?.path.isVariableDeclarator()) return null;
-      let obj = b.path.get("init");
-      let value = null;
-      for (const key of chain) {
-        if (!obj?.isObjectExpression()) return null;
-        const prop = obj
-          .get("properties")
-          .find(
-            (p) =>
-              p.isObjectProperty() &&
-              !p.node.computed &&
-              ((p.node.key.type === "Identifier" && p.node.key.name === key) ||
-                (p.node.key.type === "StringLiteral" && p.node.key.value === key)),
-          );
-        if (!prop) return null;
-        value = prop.get("value");
-        obj = value;
-      }
-      if (value && (value.isArrowFunctionExpression() || value.isFunctionExpression()))
-        return { fn: value, label: [cur.name, ...chain].join("."), key: chain.at(-1) };
-    }
-    return null;
-  };
-  babel.traverse(ast, {
-    JSXOpeningElement(el) {
-      const target = resolveTag(el.get("name"), el);
-      if (!target) return;
-      const fn = target.fn;
-      const l = fn.node.loc?.start;
-      const key = l && `${l.line}:${l.column}`;
-      if (!key || reported.has(key)) return;
-      if (outcomes.has(key) || optOutOf(fn.node) || fileOptOut) return;
-      // JSX も hook もない関数（`() => null` など）は、どこに置いても Compiler の対象にならない（メモ化するものがない）
-      if (!rendersOrUsesHooks(fn)) return;
-      reported.add(key);
-      const inObject = target.label.includes(".");
-      findings.push({
-        rule: "require-compilation",
-        kind: "not-selected",
-        file,
-        loc: { line: l.line, column: l.column },
-        function: target.label,
-        facts: { position: inObject ? "object" : "other", usedAsJsx: target.label },
-        message: `\`<${target.label} />\` として component に使っている関数（${lineOf(l)}）が、Compiler の対象に選ばれていません（${inObject ? "object のプロパティの中の関数は、対象になりません" : "この形の関数は、対象になりません"}）。中の値は、毎 render 作り直されます。`,
-      });
-    },
-  });
   return findings;
 }
 

@@ -64,6 +64,8 @@ npx oxlint
 npx vite build
 ```
 
+Oxlint と Vite は同じ基準でコンパイル候補を探し、実際の Compiler の結果と照合する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。
+
 Oxlint は設定したディレクトリを lint する。診断の読み方と修正例は[報告ごとの直し方](docs/memo-lint.md)を参照。
 
 Vite は設定したディレクトリ内で実際に変換する `.ts` と `.tsx` を検査する。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
