@@ -1,8 +1,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import Ajv from "ajv";
+import schema from "../react-memo.schema.json" with { type: "json" };
+
 export const configName = "react-memo.config.json";
-const keys = ["$schema", "directories", "tsconfig", "contracts", "aliases"];
+const validate = new Ajv({ ownProperties: true }).compile(schema);
+export const sourceExtensions = ["ts", "tsx", "mts", "cts"];
+export const declarationExtensions = ["ts", "mts", "cts"];
 const cache = new Map();
 
 function read(path) {
@@ -11,10 +16,16 @@ function read(path) {
   if (cached?.mtimeMs === mtimeMs) return cached.project;
   const root = dirname(path);
   const config = JSON.parse(readFileSync(path, "utf8"));
-  const unknown = Object.keys(config).filter((key) => !keys.includes(key));
-  if (unknown.length) throw new Error(`${path}: unknown ${unknown.join(", ")}`);
-  if (!Array.isArray(config.directories) || !config.directories.length)
-    throw new Error(`${path}: list the directories to compile`);
+  if (!validate(config)) {
+    const { dataPath, message, params } = validate.errors[0];
+    const detail =
+      params.additionalProperty !== undefined
+        ? `unknown property "${params.additionalProperty}"`
+        : params.allowedValues
+          ? `expected one of ${params.allowedValues.join(", ")}`
+          : message;
+    throw new Error(`${path}: ${dataPath || "config"} ${detail}`);
+  }
   const project = {
     root,
     directories: config.directories,
@@ -48,5 +59,8 @@ export function sourcePattern({ directories }, root) {
   const locations = directories.map((dir) =>
     resolve(root, dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
-  return new RegExp(`^(?:${locations.join("|")})/(?!.*\\.d\\.ts$).*\\.tsx?$`);
+  const declaration = `.*\\.d\\.(?:${declarationExtensions.join("|")})$`;
+  return new RegExp(
+    `^(?:${locations.join("|")})/(?!${declaration}).*\\.(?:${sourceExtensions.join("|")})$`,
+  );
 }

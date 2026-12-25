@@ -90,6 +90,7 @@ lint が原因を特定できていない。報告と対象関数のコードを
 Oxlint と Vite は TypeScript で候補を広めに拾い、各関数の開始位置を実際の Compiler の処理結果と照合する。Compiler が結果を返さなかった候補を、Oxlint は `require-compilation`、Vite は `Unselected` として報告する。
 
 - `use`、`useData` のような hook 名や、大文字で始まるコンポーネント名の関数は、本体の内容にかかわらず候補にする。入れ子の関数、オブジェクトのプロパティやメソッド、別名での公開も調べる。
+- `const View = preview ? () => <A /> : () => <B />` では両方の関数を個別に照合する。`??`、`||`、`&&` でも式の値になり得る関数を調べる。対象から漏れる場合は、各コンポーネントをトップレベルの名前付き関数として宣言し、条件式ではその名前を使う。
 - JSX のタグとして使われる関数や、内部で hook を呼ぶ関数も候補になる。例えば `<views.empty />` の実装が `() => null` でも検査する。
 - Oxlint は編集中のファイル内で報告する。Vite では別ファイルから JSX で参照される関数も、両方が変換された時点で照合する。実行時に生成される関数など、静的に定義を特定できないものは検出しきれない。
 
@@ -236,7 +237,17 @@ return <Child items={items} />; // 許容
 
 子の state 更新だけでは親の `useItems()` は再実行されない。親が再レンダーしたときに子の props が変わることはある。件数だけが必要なら `useTrack(items.length)` のように必要な値を渡す。Effect の依存配列から必要な依存を削除しない。
 
-- `props` の契約がない場合は、戻り値の参照が hook に渡る箇所を検査する。再代入のない別名や、配列・オブジェクトに入れて渡す使い方も追う。JSX の props、コールバック内の読み取り、プロパティの値には元の参照の契約を引き継がない。
+同じ参照を別名で使ったり、配列やオブジェクトに入れて取り出したりする場合も検査する。取り出す位置は、コード上で特定できるプロパティ名や添字で追う。
+
+```tsx
+const data = { items, id };
+useTrack(data.items); // エラー。useItems() の戻り値そのもの
+useTrack(data.id); // 許容
+useCount(data.items.length); // 許容。件数だけを渡している
+return <Child items={data.items} />; // 許容
+```
+
+- `props` の契約がない場合は、戻り値の参照が hook に渡る箇所を検査する。JSX の props やコールバック内の読み取りは対象外。
 - `props` の契約がある場合は、まず [require-hook-destructuring](#require-hook-destructuring) が宣言を検査する。分割せずに受け取った場合は宣言の違反だけを報告する。分割した要素のうち、明示的に `unstable` と指定された要素は引き続き入力を検査する。
 
 <a id="forwarded-by-hook"></a>
@@ -276,6 +287,8 @@ return <Child items={items} />; // 許容
 | `stable`   | 入力が同じなら参照も同じ                                                     |
 | `unstable` | 毎回新しい値を返す。個々の要素に保証があれば `props` に契約を書く            |
 | `args`     | `args` に列挙した引数に依存する。先頭は 0。lint は依存の伝播までは検査しない |
+
+`props` の各要素にも同じ形式を使う。`returns` が `"args"` のときだけ `args` が必須で、`[0, 2]` のように 0 以上の整数を 1 つ以上指定する。`reason` には診断に表示する理由を書ける。
 
 ## no-manual-memoization
 

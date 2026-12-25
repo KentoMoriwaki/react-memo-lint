@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "react-memo-lint",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["directories"],
+  "properties": {
+    "$schema": { "type": "string", "minLength": 1 },
+    "directories": {
+      "description": "Oxlint と Vite で検査するディレクトリ",
+      "$ref": "#/definitions/paths"
+    },
+    "tsconfig": {
+      "description": "型情報の取得に使う tsconfig",
+      "default": "tsconfig.json",
+      "oneOf": [{ "$ref": "#/definitions/path" }, { "$ref": "#/definitions/paths" }]
+    },
+    "aliases": {
+      "description": "アプリ内の import の接頭辞とディレクトリの対応",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/definitions/path" }
+    },
+    "contracts": {
+      "description": "import パスとエクスポート名を # でつないだキーごとの hook の契約",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/definitions/contract" }
+    }
+  },
+  "definitions": {
+    "path": { "type": "string", "pattern": "\\S" },
+    "paths": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/path" } },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["returns"],
+      "properties": {
+        "returns": {
+          "description": "同じ入力に対して参照が安定するか、毎回変わるか、特定の引数に依存するか",
+          "enum": ["stable", "unstable", "args"]
+        },
+        "reason": { "type": "string", "description": "診断に表示する理由" },
+        "args": {
+          "description": "戻り値が依存する引数の位置。先頭は 0",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "props": {
+          "description": "分割代入する要素の契約。プロパティ名、配列の添字、または * を指定",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/definitions/contract" }
+        }
+      },
+      "if": { "properties": { "returns": { "const": "args" } } },
+      "then": { "required": ["args"] },
+      "else": { "properties": { "args": false } }
+    }
+  }
+}
