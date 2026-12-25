@@ -7,6 +7,8 @@ import { createMemoLint } from "./memo-lint.cjs";
 import { replay } from "./replay.mjs";
 
 const fixes = {
+  "used-as-input": "必要な値だけを渡すか、子コンポーネントに処理を分けてください。",
+  "forwarded-by-hook": "呼び出し元に返す値を、入力が同じなら参照も同じになる形にしてください。",
   "destructure-result": "宣言時に分割代入で必要な要素だけを取り出してください。",
   "rest-result": "残りの要素も個別に指定してください。",
   "unfrozen-across-hooks": "hook 同士の順序を保ち、値の計算を hook の後に移してください。",

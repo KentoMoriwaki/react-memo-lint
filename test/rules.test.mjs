@@ -36,6 +36,7 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
       "no-contract",
       "manual-memo",
       "unstable-hook-result",
+      "no-unstable-hook-result",
       "flat-jsx-map",
     ]) {
       assert.ok(!Object.hasOwn(plugin.rules, name), name);
@@ -47,7 +48,7 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
     for (const name of [
       "no-dropped-memoization",
       "require-hook-destructuring",
-      "no-unstable-hook-result",
+      "no-unstable-hook-input",
       "no-manual-memoization",
       "no-unstable-jsx-map-props",
       "require-compilation",

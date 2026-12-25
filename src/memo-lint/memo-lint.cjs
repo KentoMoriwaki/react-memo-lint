@@ -21,7 +21,7 @@
  *     unfrozen-across-hooks, unfrozen-hook-input, ref-across-hooks, rest-param-across-hooks,
  *     hoisted-hook-value, hoisted-declaration, use-in-expression, use-in-loop, unexplained
  *   require-hook-destructuring  不安定な戻り値から要素を宣言時に取り出す
- *   no-unstable-hook-result     安定した要素の契約がない戻り値を入力に使っている
+ *   no-unstable-hook-input      同じコンポーネント内で不安定な参照を hook に渡している
  *   require-hook-contract           戻り値を使っているライブラリの hook に、契約がない
  *     library-hook
  *
@@ -105,7 +105,7 @@ const RULES = {
     "unexplained",
   ],
   "require-hook-destructuring": ["destructure-result", "rest-result"],
-  "no-unstable-hook-result": ["used-as-input"],
+  "no-unstable-hook-input": ["used-as-input", "forwarded-by-hook"],
   "require-hook-contract": ["library-hook"],
 };
 
@@ -633,24 +633,91 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     return true;
   }
 
-  /** 毎回変わる値を、hook の引数（依存配列を含む）に入れていないか、hook から返していないか */
-  function inputUse(call, fnPath, fnIsHook) {
-    const parent = call.parentPath;
-    let refs = [call];
-    if (parent.isVariableDeclarator() && parent.node.id.type === "Identifier") {
-      refs = parent.scope.getBinding(parent.node.id.name)?.referencePaths ?? [];
+  function references(scope, id, fnPath) {
+    if (id.type !== "Identifier") return [];
+    const binding = scope.getBinding(id.name);
+    if (!binding?.constant) return [];
+    return binding.referencePaths.filter((ref) => ref.getFunctionParent() === fnPath);
+  }
+
+  // 分割後も、個別に unstable と契約された要素には入力の検査が必要。
+  function checkDestructuredInputs(result, props, hook, fnPath, name) {
+    if (!result.parentPath.isVariableDeclarator()) return;
+    const { id } = result.parent;
+    for (const [i, entry] of (id.properties ?? id.elements).entries()) {
+      if (!entry) continue;
+      let key = i;
+      let binding = entry;
+      if (entry.type === "ObjectProperty") {
+        key = entry.computed ? entry.key.value : (entry.key.name ?? entry.key.value);
+        binding = entry.value;
+      }
+      const prop = key == null ? props["*"] : (props[key] ?? props["*"]);
+      if (prop?.returns !== "unstable") continue;
+      if (binding.type === "AssignmentPattern") binding = binding.left;
+      const suffix = id.type === "ArrayPattern" ? `[${key}]` : `.${key ?? "*"}`;
+      checkHookInputs(references(result.scope, binding, fnPath), hook, fnPath, name, prop, suffix);
     }
-    for (const r of refs) {
-      let cur = r.parentPath;
-      while (cur && cur !== fnPath) {
-        if (cur.isFunction()) break; // closure の中は対象外
-        if (cur.isCallExpression() && isHookName(calleeOf(cur)?.name) && cur.node !== call.node)
-          return r.node;
-        if (fnIsHook && cur.isReturnStatement()) return r.node;
-        cur = cur.parentPath;
+  }
+
+  // 同じ参照が渡る経路だけをたどる。子の props やコールバック内の参照、
+  // プロパティの読み取りや計算の結果には、元の値の契約を引き継がない。
+  function checkHookInputs(pending, hook, fnPath, name, contract, suffix = "") {
+    const source = `${hook}()${suffix}`;
+    const reason = contract.reason ? `（${contract.reason}）` : "";
+    const seen = new Set();
+    for (const ref of pending) {
+      let value = outerExpression(ref);
+      while (value !== fnPath) {
+        const parent = value.parentPath;
+        if (seen.has(parent.node)) break;
+        if (parent.isVariableDeclarator() && parent.node.init === value.node) {
+          seen.add(parent.node);
+          pending.push(...references(parent.scope, parent.node.id, fnPath));
+          break;
+        }
+        // 配列やオブジェクトに入れて渡す場合も、要素の参照は変わらない。
+        if (
+          parent.isArrayExpression() ||
+          parent.isObjectExpression() ||
+          (parent.isObjectProperty() && parent.node.value === value.node) ||
+          (parent.isConditionalExpression() && parent.node.test !== value.node) ||
+          (parent.isLogicalExpression() &&
+            (parent.node.operator !== "&&" || parent.node.right === value.node)) ||
+          parent.isSpreadElement()
+        ) {
+          value = outerExpression(parent);
+          continue;
+        }
+
+        const target =
+          parent.isCallExpression() && parent.node.callee !== value.node
+            ? calleeOf(parent)?.name
+            : null;
+        const forwarded =
+          isHookName(name) &&
+          (parent.isReturnStatement() ||
+            (parent === fnPath &&
+              fnPath.isArrowFunctionExpression() &&
+              fnPath.node.body === value.node));
+        if (!isHookName(target) && !forwarded) break;
+        seen.add(parent.node);
+        const loc = ref.node.loc.start;
+        const receiver = forwarded ? name : target;
+        findings.push({
+          rule: "no-unstable-hook-input",
+          kind: forwarded ? "forwarded-by-hook" : "used-as-input",
+          file,
+          loc: { line: loc.line, column: loc.column },
+          function: name,
+          facts: { hook, receiver },
+          message: forwarded
+            ? `\`${source}\` は毎回参照が変わります${reason}。\`${receiver}\` がその参照を呼び出し元に返しています。`
+            : `\`${source}\` は毎回参照が変わります${reason}。\`${receiver}\` の入力にその参照を使っています。`,
+        });
+        break;
       }
     }
-    return null;
   }
 
   babel.traverse(ast, {
@@ -664,7 +731,6 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       const anonymousDefault = !ownName && expression.parentPath.isExportDefaultDeclaration();
       if (!anonymousDefault && !isHookName(ownName) && !isComponentName(ownName)) return;
       const name = ownName ?? "(anonymous)";
-      const isHook = isHookName(name);
       // Check how a hook result is received, independently of Compiler selection.
       fnPath.traverse({
         Function(inner) {
@@ -702,7 +768,10 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
           if (c.returns !== "unstable") return;
           if (c.props && Object.keys(c.props).length) {
             const violation = destructuringViolation(result);
-            if (!violation) return;
+            if (!violation) {
+              checkDestructuredInputs(result, c.props, callee.name, fnPath, name);
+              return;
+            }
             const { node, kind } = violation;
             const loc = node.loc.start;
             const reason = c.reason ?? "戻り値の参照が毎回変わる";
@@ -716,22 +785,10 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
               message:
                 kind === "rest-result"
                   ? `\`${callee.name}\` の戻り値を \`...rest\` でまとめると、毎回新しい参照が作られます。`
-                  : `\`${callee.name}\`  の戻り値を分割せずに受け取っています（${reason}）。`,
+                  : `\`${callee.name}\` の戻り値を分割せずに受け取っています（${reason}）。`,
             });
           } else {
-            const at = inputUse(result, fnPath, isHook);
-            if (at) {
-              const l = at.loc?.start;
-              findings.push({
-                rule: "no-unstable-hook-result",
-                kind: "used-as-input",
-                file,
-                loc: l && { line: l.line, column: l.column },
-                function: name,
-                facts: { hook: callee.name },
-                message: `\`${callee.name}\` の戻り値は毎回変わります（${c.reason ?? "契約"}）。それを hook の引数や依存${isHook ? "、hook の戻り値" : ""}に使っています。`,
-              });
-            }
+            checkHookInputs([result], callee.name, fnPath, name, c);
           }
         },
       });

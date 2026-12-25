@@ -4,19 +4,19 @@ Oxlint に表示されたルール名で下の表を引く。例えば `react-me
 
 `no-dropped-memoization` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
 
-| ルール                                                            | 調べること                                       |
-| ----------------------------------------------------------------- | ------------------------------------------------ |
-| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因          |
-| [require-compilation](#require-compilation)                       | コンパイル対象に選ばれなかった関数               |
-| [no-bailout](#no-bailout)                                         | Compiler が関数のコンパイルを断念した原因        |
-| [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入     |
-| [no-unstable-hook-result](#no-unstable-hook-result)               | 不安定な戻り値をほかの hook の入力にしていないか |
-| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                         |
-| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点               |
-| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ              |
-| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制                   |
-| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値             |
-| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照                |
+| ルール                                                            | 調べること                                     |
+| ----------------------------------------------------------------- | ---------------------------------------------- |
+| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因        |
+| [require-compilation](#require-compilation)                       | コンパイル対象に選ばれなかった関数             |
+| [no-bailout](#no-bailout)                                         | Compiler が関数のコンパイルを断念した原因      |
+| [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入   |
+| [no-unstable-hook-input](#no-unstable-hook-input)                 | 同じコンポーネント内で hook に渡す不安定な参照 |
+| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                       |
+| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点             |
+| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ            |
+| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制                 |
+| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値           |
+| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照              |
 
 独自ルールは既定で `require-hook-contract` のみ警告、ほかはエラー。
 
@@ -217,13 +217,33 @@ return <Counter count={count} />;
 
 `const { user, ...rest } = useSession()` の `rest` は毎回新しいオブジェクトになる。配列でも同様に、使う要素を個別に指定する。
 
-## no-unstable-hook-result
+## no-unstable-hook-input
+
+同じコンポーネント内の hook は、コンポーネントが自身の state を更新すると再実行される。入力の参照が変わるたびに state を更新する hook に、毎回新しい参照を渡すと、更新が繰り返されることがある。ルールはその入力を報告する。実際に無限ループが起きるかどうかは判定しない。
 
 <a id="used-as-input"></a>
 
-### 参照が毎回変わる値を入力にしている
+### hook の引数や依存配列に渡している
 
-`returns: "unstable"` で `props` が未指定または空の hook が対象。戻り値を hook の引数、依存配列、自作 hook の戻り値には使わず、表示用の JSX で使う。
+例えば `useItems` に `returns: "unstable"` を指定し、要素ごとの契約がない場合を考える。
+
+```tsx
+const items = useItems();
+useTrack(items); // エラー
+useEffect(() => log(items), [items]); // 依存配列の items がエラー
+return <Child items={items} />; // 許容
+```
+
+子の state 更新だけでは親の `useItems()` は再実行されない。親が再レンダーしたときに子の props が変わることはある。件数だけが必要なら `useTrack(items.length)` のように必要な値を渡す。Effect の依存配列から必要な依存を削除しない。
+
+- `props` の契約がない場合は、戻り値の参照が hook に渡る箇所を検査する。再代入のない別名や、配列・オブジェクトに入れて渡す使い方も追う。JSX の props、コールバック内の読み取り、プロパティの値には元の参照の契約を引き継がない。
+- `props` の契約がある場合は、まず [require-hook-destructuring](#require-hook-destructuring) が宣言を検査する。分割せずに受け取った場合は宣言の違反だけを報告する。分割した要素のうち、明示的に `unstable` と指定された要素は引き続き入力を検査する。
+
+<a id="forwarded-by-hook"></a>
+
+### 自作 hook から不安定な参照を返している
+
+`function useList() { return useItems(); }` のように参照を返すと、呼び出し元のコンポーネントに毎回新しい参照が渡る。呼び出し元での使い方が分からなくても、定義側で報告する。必要な値だけを返すか、値を使う処理を子コンポーネントに移す。自作 hook が `<Child items={items} />` を返す場合、`items` を子の props に渡す箇所は報告しない。
 
 ## require-hook-contract
 
@@ -279,11 +299,11 @@ React のルールや全ルールを無効にするコメントを削除する�
 
 ## no-effect-derived-dependencies
 
-依存配列には props、state、hook の戻り値か、そのプロパティを直接指定する。effect だけで必要な計算は effect の中に移す。
+依存配列には props、state、安定した hook の戻り値か、そのプロパティを直接指定する。このルールは依存値の作り方を調べる。hook の戻り値の安定性は [no-unstable-hook-input](#no-unstable-hook-input) が検査する。effect だけで必要な計算は effect の中に移す。
 
 ## no-unstable-jsx-map-props
 
-`map` からは単一の JSX 要素を返す。入れ子の JSX や新しいオブジェクト・関数を作る処理は子コンポーネントに移し、既存の参照かプリミティブ値を渡す。
+リスト内で props を毎回作り直すことを防ぐための規約。hook の入力の検査とは独立している。`map` からは単一の JSX 要素を返す。入れ子の JSX や新しいオブジェクト・関数を作る処理は子コンポーネントに移し、既存の参照かプリミティブ値を渡す。
 
 ## 判断に迷ったら
 

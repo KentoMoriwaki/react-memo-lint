@@ -84,7 +84,7 @@ const expected = {
     LaneBefore: ["require-hook-destructuring/destructure-result"],
     StateBefore: ["require-hook-destructuring/destructure-result"],
     ParamsBefore: ["require-hook-destructuring/destructure-result"],
-    RenderBefore: ["no-unstable-hook-result/used-as-input"],
+    RenderBefore: ["no-unstable-hook-input/used-as-input"],
     NoContractCase: ["require-hook-contract/library-hook"],
     LaneMemberBefore: ["require-hook-destructuring/destructure-result"],
     LaneMethodBefore: ["require-hook-destructuring/destructure-result"],
@@ -342,7 +342,7 @@ export function Shadow({ useSession }) {
   };
   const relevant = (rules) =>
     oxlint(files, config, rules).filter((m) =>
-      ["require-hook-destructuring", "no-unstable-hook-result", "require-hook-contract"].includes(
+      ["require-hook-destructuring", "no-unstable-hook-input", "require-hook-contract"].includes(
         m.rule,
       ),
     );
@@ -375,4 +375,126 @@ export function A() {
       .sort(),
     [3, 5, 7],
   );
+});
+
+test("unstable references are checked at hook inputs, not at the child component boundary", () => {
+  const files = {
+    "view.tsx": `import { useEffect as effect } from "react";
+import { useItems as useRows } from "./data";
+export function Parent() {
+  const items = useRows();
+  const alias = items as Item[];
+  const deps = [alias];
+  useTrack(alias);
+  effect(() => log(items), deps);
+  useObserve({ items });
+  useCount(items.length);
+  return <Child items={items} onClick={() => log(items)} />;
+}
+function Child({items}) {
+  useTrack(items);
+  return <p>{items.length}</p>;
+}
+export function useView() {
+  const items = useRows();
+  return <Child items={items} />;
+}
+export function useCountOnly() {
+  const items = useRows();
+  return items.length;
+}
+export function Direct() {
+  useTrack(useRows());
+  return <Child items={useRows()} />;
+}`,
+  };
+  const config = { contracts: { "./data#useItems": { returns: "unstable" } } };
+  const reports = oxlint(files, config)
+    .filter((r) => r.rule === "no-unstable-hook-input")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => r.line),
+    [7, 8, 9, 26],
+  );
+  assert.match(reports[0].message, /useItems.*useTrack/);
+  assert.match(reports[1].message, /useItems.*useEffect/);
+  assert.match(reports[2].message, /useItems.*useObserve/);
+});
+
+test("a hook dependency is checked even when the effect also closes over the value", () => {
+  const reports = oxlint(
+    {
+      "effect.tsx": `import {useEffect} from "react";
+import {useRender} from "some-ui";
+export function View({props}) {
+  const element = useRender(props);
+  useEffect(() => log(element), [element]);
+  return <Child content={element}/>;
+}`,
+    },
+    { contracts },
+  ).filter((r) => r.rule === "no-unstable-hook-input");
+  assert.deepEqual(
+    reports.map(({ line, column }) => [line, column]),
+    [[5, 34]],
+  );
+  assert.match(reports[0].message, /useRender.*element を毎回作る.*useEffect/);
+});
+
+test("custom hooks forward unstable references in the same component, unlike JSX props", () => {
+  const reports = oxlint(
+    {
+      "forward.tsx": `import { useItems } from "./data";
+export function useForward() { const items = useItems(); return items; }
+export const useImplicit = () => useItems();
+export const useWrapped = () => ({ items: useItems() });
+export function useView() { const items = useItems(); return items && <Child items={items} />; }
+export function Parent() { return useItems(); }`,
+    },
+    { contracts: { "./data#useItems": { returns: "unstable" } } },
+  ).filter((r) => r.rule === "no-unstable-hook-input");
+  assert.deepEqual(reports.map((r) => r.line).sort(), [2, 3, 4]);
+  for (const report of reports) assert.match(report.message, /useItems.*呼び出し元/);
+});
+
+test("declaration and hook input checks have separate diagnostics and switches", () => {
+  const files = {
+    "split.tsx": `import { useState } from "react";
+import { useItems, useStore } from "./data";
+export function Parent() {
+  const pair = useState(0);
+  const items = useItems();
+  const { items: records, id } = useStore();
+  useTrack(items);
+  useTrack(records);
+  useTrack(id);
+  return <Child pair={pair} items={items} records={records} />;
+}`,
+  };
+  const config = {
+    contracts: {
+      "./data#useItems": { returns: "unstable" },
+      "./data#useStore": {
+        returns: "unstable",
+        props: { items: { returns: "unstable" }, id: { returns: "stable" } },
+      },
+    },
+  };
+  const declaration = "require-hook-destructuring";
+  const input = "no-unstable-hook-input";
+  const relevant = (rules) =>
+    oxlint(files, config, rules)
+      .filter((r) => [declaration, input].includes(r.rule))
+      .map((r) => [r.line, r.rule])
+      .sort();
+  assert.deepEqual(relevant(), [
+    [4, declaration],
+    [7, input],
+    [8, input],
+  ]);
+  assert.deepEqual(relevant({ ["react-memo/" + input]: "off" }), [[4, declaration]]);
+  assert.deepEqual(relevant({ ["react-memo/" + declaration]: "off" }), [
+    [7, input],
+    [8, input],
+  ]);
 });

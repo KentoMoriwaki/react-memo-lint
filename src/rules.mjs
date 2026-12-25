@@ -102,7 +102,7 @@ function dependencyOrigin(context, expression, fn, seen = new Set(), throughBind
 }
 
 const noEffectDerivedDependencies = rule(
-  "effect の依存配列には props、state、hook の戻り値を直接指定してください。",
+  "effect の依存配列には props、state、安定した hook の戻り値かその要素を直接指定してください。",
   (context) => {
     const source = context.sourceCode;
     return {

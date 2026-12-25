@@ -84,13 +84,15 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
+`react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
 旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
 
 | 旧名                   | 新名                                                                                                   |
 | ---------------------- | ------------------------------------------------------------------------------------------------------ |
 | `compile`              | `require-compilation`（未選択）、`no-bailout`（コンパイル断念）、`no-compiler-opt-out`（明示的な除外） |
 | `dropped-memo`         | `no-dropped-memoization`                                                                               |
-| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-result`（入力の検査）                     |
+| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-input`（入力の検査）                      |
 | `no-contract`          | `require-hook-contract`（警告）                                                                        |
 | `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                                            |
 | `manual-memo`          | `no-manual-memoization` に統合                                                                         |
