@@ -5,7 +5,7 @@ Finds memoization that React Compiler silently gave up on, and builds with the s
 React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、手動メモをやめて Compiler に任せられるようにする。
 
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
-- **Vite プラグイン**は、実際に変換するコードを検査する。コンパイル失敗、opt-out、対象漏れ、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。
+- **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
 
 Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 5.9〜6。
 
@@ -67,13 +67,13 @@ npx oxlint
 npx vite build
 ```
 
-Oxlint と Vite は同じ基準でコンパイル候補を探し、実際の Compiler の結果と照合する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。
+Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`、`.cts` を対象とし、宣言ファイル（`.d.ts`、`.d.mts`、`.d.cts`）を除く。Oxlint のルール設定は Vite の検査に影響しない。
 
-Oxlint は設定したディレクトリを lint する。診断の読み方と修正例は[報告ごとの直し方](docs/memo-lint.md)を参照。
+- **Oxlint** はファイルごとにコンパイル候補を Compiler の処理結果と照合し、対象漏れを `require-compilation` として報告する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。[報告ごとの直し方](docs/memo-lint.md)も参照。
+- **Vite の変換時**は、実際に変換したコードのコンパイル失敗や、中間表現から検出した `no-dropped-memoization` などをその場で報告する。開発サーバー（`serve`）では HMR や Vitest の SSR 変換を含め、TypeScript を使った対象漏れの照合は行わない。
+- **Vite のビルド時**（`build`）は、さらに `buildEnd` で環境ごとに対象漏れを一括照合する。先行プラグインの変更を含む入力から tsconfig ごとに TypeScript Program を一度だけ作り、別ファイルから JSX で参照される関数も調べる。対象漏れがあれば `Unselected` としてビルドを止める。
 
-Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`、`.cts` を対象とし、宣言ファイル（`.d.ts`、`.d.mts`、`.d.cts`）を除く。Vite が検査するのは実際に変換するファイルに限る。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
-
-テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Vitest の SSR 変換や Storybook のビルドで読み込まれたときに検査される。どの環境でも読み込まれないファイルは Vite の検査対象外。
+テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
 ## ルールの設定と移行
 
@@ -88,6 +88,10 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### v0.3.0 から v0.3.1 への更新
+
+`devDependencies` の URL を v0.3.1 の `react-memo-lint-0.3.1.tgz` に変更し、ロックファイルを更新する。設定変更は不要。開発中の対象漏れは Oxlint で確認し、ファイルをまたぐ参照も含めた最終確認には `vite build` を使う。
 
 ### v0.2.0 から v0.3.0 への移行
 

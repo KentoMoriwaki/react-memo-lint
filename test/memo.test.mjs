@@ -119,7 +119,7 @@ function lint() {
   const files = Object.keys(sources).map((name) => `/${name}`);
   const program = loadProgram(
     { fileNames: files, options: { noLib: true, types: [] } },
-    files[0],
+    files,
     undefined,
     (file) => sources[basename(file)],
   );

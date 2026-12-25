@@ -3,13 +3,13 @@ import type { Plugin, Environment } from "vite";
 import { realpathSync } from "node:fs";
 import { relative } from "node:path";
 import { classifyEvent, compileModule, eventDiagnostic } from "./compile.js";
-import { createCoverage } from "./coverage.js";
+import type { BuildInput } from "./coverage.js";
 import { analyze } from "./memo-lint/analyze.js";
 import { loadProject, sourcePattern } from "./project.js";
 
 /**
- * Compile with the Compiler that the lint rules checked, and fail on whatever
- * it leaves out. Calls the Compiler directly because @vitejs/plugin-react's
+ * Compile with the Compiler that the lint rules checked. Builds also check
+ * for unselected functions. Calls the Compiler directly because @vitejs/plugin-react's
  * `compiler` option skips SSR transforms (Vitest) or leaves them unmemoized.
  */
 export function reactCompiler({
@@ -30,7 +30,7 @@ export function reactCompiler({
   type State = {
     compiled: Map<string, number>;
     announced: Set<string | undefined>;
-    coverage: ReturnType<typeof createCoverage>;
+    inputs: Map<string, BuildInput>;
   };
   const environments = new Map<Environment, State>();
   function state(environment: Environment) {
@@ -38,13 +38,13 @@ export function reactCompiler({
       environments.set(environment, {
         compiled: new Map(),
         announced: new Set(),
-        coverage: createCoverage(project),
+        inputs: new Map(),
       });
     return environments.get(environment)!;
   }
   let building = false;
   function record(
-    { compiled, announced, coverage }: State,
+    { compiled, announced, inputs }: State,
     filename: string,
     source: string,
     result: Awaited<ReturnType<typeof compileModule>>,
@@ -70,18 +70,12 @@ export function reactCompiler({
           `${file}:${line}:${column + 1} [react-memo/${finding.rule}] ${finding.message}`,
         );
       }
-      for (const target of coverage(filename, source, events)) {
-        const location = `${relative(workspace, target.file)}:${target.line}:${target.column + 1}`;
-        // An opt-out can also occur on a function for which no outcome was emitted.
-        diagnostics.add(
-          target.optOut
-            ? `${location} [react-memo/no-compiler-opt-out] ${target.name} が明示的に Compiler の対象から外されています。`
-            : `${location} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
-        );
-      }
     }
     if (diagnostics.size)
       throw new Error(`React Compiler rejected a transform:\n${[...diagnostics].join("\n")}`);
+    // Keep only the positions, never the Compiler's IR, until buildEnd.
+    if (building)
+      inputs.set(filename, { source, locations: events.map(({ fnLoc }) => ({ fnLoc })) });
     if (!success) return;
     compiled.set(filename, success);
     const group = project.directories.find((dir) => file.startsWith(dir + "/"));
@@ -110,9 +104,34 @@ export function reactCompiler({
       configResolved(config) {
         building = config.command === "build";
       },
-      buildEnd(error) {
+      async buildEnd(error) {
+        const { compiled, inputs } = state(this.environment);
+        if (!this.meta?.watchMode) environments.delete(this.environment);
         if (error) return;
-        const { compiled } = state(this.environment);
+        if (this.meta?.watchMode && building) {
+          // Cached modules may skip transform, but removed imports must not keep failing the build.
+          const active = new Set(this.getModuleIds());
+          for (const file of inputs.keys()) {
+            if (active.has(file)) continue;
+            inputs.delete(file);
+            compiled.delete(file);
+          }
+        }
+        if (inputs.size) {
+          const { checkCoverage } = await import("./coverage.js");
+          const diagnostics = new Set<string>();
+          for (const target of checkCoverage(project, inputs)) {
+            const location = `${relative(workspace, target.file)}:${target.line}:${target.column + 1}`;
+            // An opt-out can also occur on a function for which no outcome was emitted.
+            diagnostics.add(
+              target.optOut
+                ? `${location} [react-memo/no-compiler-opt-out] ${target.name} が明示的に Compiler の対象から外されています。`
+                : `${location} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
+            );
+          }
+          if (diagnostics.size)
+            this.error(`React Compiler rejected the build:\n${[...diagnostics].join("\n")}`);
+        }
         if (!compiled.size) {
           // With mixedEntries, a worker or a plain DOM entry may have no React at all.
           const usesReact = [...this.getModuleIds()].some((id) =>
