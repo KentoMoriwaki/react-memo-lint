@@ -1,15 +1,13 @@
-"use strict";
-
 /**
  * memo-lint: React Compiler がきれいにメモ化できる、厳密な書き方に矯正する linter。
  *
  * 方針
- * - ここでは判定根拠を返す。依存関係と修正のヒントは analyze.mjs で補い、詳しい直し方は docs/memo-lint.md にまとめる。
+ * - ここでは判定根拠を返す。依存関係と修正のヒントは analyze.ts で補い、詳しい直し方は docs/memo-lint.md にまとめる。
  * - 直し方が文書で決まらないルール・種類は作らない。書き直しで解決し、その直し方が明確なら、実際には問題のないコードでも報告する。
  * - 判定は関数ごとに閉じる。関数ごとに「入力が安定なら返り値も安定」を徹底すれば、全体も安定する。
  *
  * ルール（rule / kind）
- *   require-compilation   Compiler の対象に選ばれていない（rules.mjs で検査）
+ *   require-compilation   Compiler の対象に選ばれていない（rules.ts で検査）
  *     hook-not-compiled     hook が対象になっていない
  *     not-selected          Compiler が対象に選ばない位置の component / hook
  *   no-bailout            Compiler が関数のコンパイルを断念した
@@ -35,21 +33,61 @@
  *
  * 使い方
  *   const lint = createMemoLint({babel, contracts, aliases});
- *   // transform の結果を replay.mjs で lint.logger に渡す
+ *   // transform の結果を replay.ts で lint.logger に渡す
  *   const {findings} = lint.result({files, astFor});
  */
 
-const path = require("node:path");
-const { createDetector } = require("./detector.cjs");
+import type Babel from "@babel/core";
+import type { NodePath, Scope } from "@babel/traverse";
+import type * as t from "@babel/types";
+import type { Position } from "../compile.js";
+import type { Contract, Project } from "../project.js";
+import type { Dropped } from "./detector.js";
+import type { Logger } from "./ir.js";
+import path from "node:path";
+import { createDetector } from "./detector.js";
+
+type Fn = NodePath<t.Function>;
+interface Failure {
+  kind: "error";
+  start: Position;
+  loc: Position | null;
+  fnName: string | null;
+  fromDiagnostic: boolean;
+  category: string | null;
+  reason: string;
+  message: string | null;
+  hint: string | null;
+}
+type Outcomes = Map<string, Failure | { kind: "success" | "skip" }>;
+interface Callee {
+  kind: string;
+  module?: string;
+  name: string;
+  imported?: string;
+  member?: string;
+}
+export interface Finding {
+  rule: keyof typeof RULES | "no-lint-suppression";
+  kind?: string;
+  file?: string | null;
+  function?: string | null;
+  loc?: Position | null;
+  message: string;
+  facts?: Record<string, unknown> & {
+    value?: { name: string | null };
+    unit?: { values: string[] };
+  };
+}
 
 const HOOK_RE = /^use[A-Z0-9]/;
-const isHookName = (n) => typeof n === "string" && (n === "use" || HOOK_RE.test(n));
-const isComponentName = (n) => typeof n === "string" && /^[A-Z]/.test(n);
+const isHookName = (n?: string | null) => typeof n === "string" && (n === "use" || HOOK_RE.test(n));
+const isComponentName = (n?: string | null) => typeof n === "string" && /^[A-Z]/.test(n);
 const REACT_MODULES = new Set(["react", "react-dom"]);
 const WRAPPERS = new Set(["memo", "forwardRef"]);
 
 /** React の組み込み hook で、毎回新しい配列を返すもの（要素は安定） */
-const REACT_CONTRACTS = {
+const REACT_CONTRACTS: Record<string, Contract> = {
   useState: {
     returns: "unstable",
     reason: "毎回新しい配列を返す",
@@ -109,23 +147,26 @@ const RULES = {
   "require-hook-contract": ["library-hook"],
 };
 
-const locKey = (loc) => (loc ? `${loc.line}:${loc.column}` : "?");
-const lineOf = (loc) => (loc ? `L${loc.line}` : "?");
+const locKey = (loc?: Position | null) => (loc ? `${loc.line}:${loc.column}` : "?");
+const lineOf = (loc?: Position | null) => (loc ? `L${loc.line}` : "?");
 
 /* ------------------------------------------------------------------ no-dropped-memoization: hook のせいで捨てられたメモ化 */
 
-const listUpTo = (items, n) =>
+const listUpTo = (items: string[], n: number) =>
   items.length > n
     ? `${items.slice(0, n).join("、")} ほか ${items.length - n} 個`
     : items.join("、");
-const at = (name, loc) => ({ name, line: loc?.line ?? null });
+const at = (name: string | null, loc: Position | null) => ({ name, line: loc?.line ?? null });
 
 /**
  * 捨てられた単位 1 つ → 報告の配列。
  * 単位を伸ばした値（hook より前に作られ、hook より後ろで書き換えられうるとされた値）ごとに 1 件。
  * その値が見つからない単位（巻き上げ、条件の中の use、ループの中の use）は、単位ごとに 1 件。
  */
-function droppedMemoFindings(f, { inLoop = () => false } = {}) {
+function droppedMemoFindings(
+  f: Dropped,
+  { inLoop }: { inLoop: (loc: Position | null) => boolean },
+): Finding[] {
   const hooks = f.hooks.map((h) => `\`${h.name}\`（${lineOf(h.loc)}）`);
   const valueNames = [
     ...f.values.map((v) => `\`${v}\``),
@@ -140,7 +181,7 @@ function droppedMemoFindings(f, { inLoop = () => false } = {}) {
     values: [...f.values],
     hooks: f.hooks.map((h) => at(h.name, h.loc)),
   };
-  const base = { rule: "no-dropped-memoization", file: f.file, function: f.function };
+  const base = { rule: "no-dropped-memoization" as const, file: f.file, function: f.function };
 
   // 値ではなく、書き方の形で決まるもの
   const loopUse = f.hooks.find((h) => h.name === "use" && inLoop(h.loc));
@@ -268,7 +309,7 @@ function droppedMemoFindings(f, { inLoop = () => false } = {}) {
             message: `${message}${reads}${unitText}`,
           };
         }
-        const blocker = r.hooks.find((h) => !h.movable);
+        const blocker = r.hooks.find((h) => !h.movable)!;
         return {
           ...base,
           kind: "unfrozen-hook-input",
@@ -294,7 +335,7 @@ function droppedMemoFindings(f, { inLoop = () => false } = {}) {
 
 /* ------------------------------------------------------------------ no-bailout の原因 */
 
-const containsNode = (fnPath, types) => {
+const containsNode = (fnPath: Fn, types: string[]) => {
   let found = false;
   fnPath.traverse({
     enter(p) {
@@ -311,20 +352,21 @@ const containsNode = (fnPath, types) => {
  * 関数宣言を、宣言より前で使っている所。
  * 使っているのが `const x = () => …` で、x を宣言より前で使っていなければ、x を宣言より後ろに移せる。
  */
-function hoistedFunctionUses(fnPath) {
-  const out = [];
+function hoistedFunctionUses(fnPath: Fn) {
+  const out: { name: string; declLine: number; useLine: number; user: string; movable: boolean }[] =
+    [];
   const body = fnPath.get("body");
   if (!body.isBlockStatement()) return out;
   for (const stmt of body.get("body")) {
     if (!stmt.isFunctionDeclaration() || !stmt.node.id) continue;
     const name = stmt.node.id.name;
-    const declStart = stmt.node.start;
+    const declStart = stmt.node.start!;
     const early =
       (stmt.scope.parent?.getBinding(name) ?? stmt.scope.getBinding(name))?.referencePaths.filter(
-        (r) => r.node.start < declStart,
+        (r) => r.node.start! < declStart,
       ) ?? [];
     if (!early.length) continue;
-    const ref = early.sort((a, b) => a.node.start - b.node.start)[0];
+    const ref = early.sort((a, b) => a.node.start! - b.node.start!)[0];
     let top = ref;
     while (top.parentPath && top.parentPath !== body) top = top.parentPath;
     let user = null;
@@ -337,13 +379,13 @@ function hoistedFunctionUses(fnPath) {
       ) {
         user = d.id.name;
         const refs = top.scope.getBinding(user)?.referencePaths ?? [];
-        movable = !refs.some((r) => r.node.start < declStart);
+        movable = !refs.some((r) => r.node.start! < declStart);
       }
     }
     out.push({
       name,
-      declLine: stmt.node.loc.start.line,
-      useLine: ref.node.loc.start.line,
+      declLine: stmt.node.loc!.start.line,
+      useLine: ref.node.loc!.start.line,
       user: user ?? "使う所",
       movable: movable && !!user,
     });
@@ -352,7 +394,7 @@ function hoistedFunctionUses(fnPath) {
 }
 
 /** Compiler のエラー → 種類と、見つかったこと（{kind, detail, facts}） */
-function compileFinding(out, fnPath) {
+function compileFinding(out: Failure, fnPath?: Fn) {
   const msg = out.message ?? "";
   if (out.category === "IncompatibleLibrary") {
     const api = msg.match(/`([A-Za-z0-9_.]+)\(\)`/g)?.map((x) => x.slice(1, -3)) ?? [];
@@ -496,13 +538,14 @@ const TYPE_WRAPPERS = new Set([
   "ParenthesizedExpression",
 ]);
 
-function outerExpression(p) {
-  while (TYPE_WRAPPERS.has(p.parent.type)) p = p.parentPath;
+function outerExpression(p: NodePath): NodePath {
+  while (p.parentPath && TYPE_WRAPPERS.has(p.parent.type)) p = p.parentPath;
   return p;
 }
 
-function isValueBranch(p) {
+function isValueBranch(p: NodePath) {
   const parent = p.parentPath;
+  if (!parent) return false;
   return (
     (parent.isConditionalExpression() && parent.node.test !== p.node) ||
     (parent.isLogicalExpression() &&
@@ -510,29 +553,38 @@ function isValueBranch(p) {
   );
 }
 
-function bindingExpression(p) {
+function isWrapper(callee: t.CallExpression["callee"]) {
+  return callee.type === "Identifier"
+    ? WRAPPERS.has(callee.name)
+    : callee.type === "MemberExpression" &&
+        callee.property.type === "Identifier" &&
+        WRAPPERS.has(callee.property.name);
+}
+
+function bindingExpression(p: NodePath) {
   let cur = outerExpression(p);
-  while (
-    isValueBranch(cur) ||
-    (cur.parentPath.isCallExpression() &&
-      cur.parent.arguments[0] === cur.node &&
-      WRAPPERS.has(cur.parent.callee.name ?? cur.parent.callee.property?.name))
-  ) {
-    cur = outerExpression(cur.parentPath);
+  while (cur.parentPath) {
+    const parent = cur.parentPath;
+    const wrapped =
+      parent.isCallExpression() &&
+      parent.node.arguments[0] === cur.node &&
+      isWrapper(parent.node.callee);
+    if (!isValueBranch(cur) && !wrapped) break;
+    cur = outerExpression(parent);
   }
   return cur;
 }
 
-function functionName(p, expression = bindingExpression(p)) {
-  const own = p.node.id?.name;
+function functionName(p: Fn, expression = bindingExpression(p)) {
+  const own = "id" in p.node ? p.node.id?.name : undefined;
   if (isHookName(own) || isComponentName(own)) return own;
   const parent = expression.parentPath;
-  if (parent.isVariableDeclarator() && parent.node.id.type === "Identifier")
+  if (parent?.isVariableDeclarator() && parent.node.id.type === "Identifier")
     return parent.node.id.name;
   return objectKeyName(expression) ?? own;
 }
 
-const objectKeyName = (p) => {
+const objectKeyName = (p: NodePath) => {
   const parent = p.parentPath;
   if (parent?.isObjectProperty() && parent.node.value === p.node) {
     const k = parent.node.key;
@@ -541,7 +593,7 @@ const objectKeyName = (p) => {
   return null;
 };
 
-const isTopLevel = (p) => {
+const isTopLevel = (p: NodePath) => {
   let cur = p.parentPath;
   while (cur && !cur.isProgram()) {
     if (cur.isFunction()) return false;
@@ -550,34 +602,36 @@ const isTopLevel = (p) => {
   return true;
 };
 
-function resolveImport(spec, aliases) {
+function resolveImport(spec: string, aliases: Project["aliases"]) {
   if (REACT_MODULES.has(spec)) return "react";
   if (spec.startsWith(".")) return "app";
   for (const prefix of Object.keys(aliases)) if (spec.startsWith(prefix)) return "app";
   return "library";
 }
 
-function destructuringViolation(result) {
+function destructuringViolation(result: NodePath) {
   const parent = result.parent;
   if (parent.type === "ExpressionStatement") return;
   if (parent.type !== "VariableDeclarator" || parent.init !== result.node)
     return { node: result.node, kind: "destructure-result" };
   const { id } = parent;
   if (id.type === "Identifier") return { node: id, kind: "destructure-result" };
-  const rest = (id.properties ?? id.elements ?? []).find((item) => item?.type === "RestElement");
+  const rest = (
+    id.type === "ObjectPattern" ? id.properties : id.type === "ArrayPattern" ? id.elements : []
+  ).find((item) => item?.type === "RestElement");
   if (rest) return { node: rest, kind: "rest-result" };
 }
 
 // A computed property is only traceable when its key is a literal.
-function staticKey(node) {
-  const key = node.key ?? node.property;
+function staticKey(node: t.ObjectProperty | t.MemberExpression | t.OptionalMemberExpression) {
+  const key = "key" in node ? node.key : node.property;
   if (!node.computed && key.type === "Identifier") return key.name;
   if (key.type === "StringLiteral" || key.type === "NumericLiteral") return String(key.value);
 }
 
 // Consume only the properties that were added by local object/array literals.
 // Once the path is empty, reading items.length no longer passes items itself.
-function projectedBinding(id, keys) {
+function projectedBinding(id: t.Node | null | undefined, keys: (string | undefined)[]) {
   while (id && id.type !== "Identifier") {
     if (id.type === "AssignmentPattern") {
       id = id.left;
@@ -586,7 +640,9 @@ function projectedBinding(id, keys) {
     const key = keys.pop();
     if (key === undefined) return;
     if (id.type === "ObjectPattern") {
-      id = id.properties.find((p) => p.type === "ObjectProperty" && staticKey(p) === key)?.value;
+      id = id.properties.find(
+        (p): p is t.ObjectProperty => p.type === "ObjectProperty" && staticKey(p) === key,
+      )?.value;
     } else if (id.type === "ArrayPattern" && /^\d+$/.test(key)) {
       id = id.elements[Number(key)];
     } else return;
@@ -594,9 +650,14 @@ function projectedBinding(id, keys) {
   return id;
 }
 
-function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
-  const findings = [];
-  const imports = new Map(); // local name → {kind, module, imported}
+function analyzeFile(
+  babel: typeof Babel,
+  file: string,
+  ast: t.File,
+  { contracts, aliases, outcomes }: Pick<Project, "contracts" | "aliases"> & { outcomes: Outcomes },
+) {
+  const findings: Finding[] = [];
+  const imports = new Map<string, { kind: string; module: string; imported: string }>(); // local name → {kind, module, imported}
   for (const node of ast.program.body) {
     if (node.type !== "ImportDeclaration") continue;
     const spec = node.source.value;
@@ -604,19 +665,21 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     for (const s of node.specifiers) {
       const imported =
         s.type === "ImportSpecifier"
-          ? (s.imported.name ?? s.imported.value)
+          ? s.imported.type === "Identifier"
+            ? s.imported.name
+            : s.imported.value
           : s.type === "ImportDefaultSpecifier"
             ? "default"
             : "*";
       imports.set(s.local.name, { kind, module: spec, imported });
     }
   }
-  const reportedNoContract = new Set();
-  const failedFunctions = new Map();
+  const reportedNoContract = new Set<string>();
+  const failedFunctions = new Map<string, Fn>();
 
-  const calleeOf = (call) => {
+  const calleeOf = (call: NodePath<t.CallExpression>): Callee | null => {
     const c = call.node.callee;
-    const imported = (name) =>
+    const imported = (name: string) =>
       call.scope.getBinding(name)?.kind === "module" ? imports.get(name) : undefined;
     if (c.type === "Identifier") {
       const imp = imported(c.name);
@@ -645,7 +708,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
     }
     return null;
   };
-  const contractFor = (callee) => {
+  const contractFor = (callee: Callee): Contract | null | undefined => {
     if (callee.kind === "react") return REACT_CONTRACTS[callee.name] ?? { returns: "stable" };
     // An explicit contract also applies to relative and aliased app imports.
     // Other hooks from the same app module still belong to the app.
@@ -655,44 +718,54 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
         callee.member && `${callee.module}#${callee.member}`,
         ...(callee.kind === "library" ? [callee.imported, callee.member] : []),
       ].filter(Boolean);
-      for (const k of keys) if (contracts[k]) return contracts[k];
+      for (const k of keys) if (k && contracts[k]) return contracts[k];
       if (callee.kind === "library") return null;
     }
     return undefined; // アプリの hook は、その定義のファイルで検査する
   };
 
-  function resultUsed(result) {
-    if (result.parentPath.isExpressionStatement()) return false;
-    const { id } = result.parent;
-    if (result.parentPath.isVariableDeclarator() && id.type === "Identifier")
-      return result.scope.getBinding(id.name)?.referenced;
+  function resultUsed(result: NodePath) {
+    if (result.parentPath?.isExpressionStatement()) return false;
+    const parent = result.parent;
+    if (parent.type === "VariableDeclarator" && parent.id.type === "Identifier")
+      return result.scope.getBinding(parent.id.name)?.referenced;
     return true;
   }
 
-  function references(scope, id, fnPath) {
+  function references(scope: Scope, id: t.Node | undefined | null, fnPath: Fn) {
     if (id?.type !== "Identifier") return [];
     const binding = scope.getBinding(id.name);
     if (!binding) return [];
     const firstWrite = binding.constantViolations.reduce(
-      (start, write) => Math.min(start, write.node.start),
+      (start, write) => Math.min(start, write.node.start!),
       Infinity,
     );
     return binding.referencePaths.filter(
       (ref) =>
-        ref.node.start >= binding.path.node.end &&
-        ref.node.start < firstWrite &&
+        ref.node.start! >= binding.path.node.end! &&
+        ref.node.start! < firstWrite &&
         ref.getFunctionParent() === fnPath,
     );
   }
 
   // 分割後も、個別に unstable と契約された要素には入力の検査が必要。
-  function checkDestructuredInputs(result, props, hook, fnPath, name) {
-    if (!result.parentPath.isVariableDeclarator()) return;
-    const { id } = result.parent;
-    for (const [i, entry] of (id.properties ?? id.elements).entries()) {
+  function checkDestructuredInputs(
+    result: NodePath,
+    props: Record<string, Contract>,
+    hook: string,
+    fnPath: Fn,
+    name: string,
+  ) {
+    if (!result.parentPath?.isVariableDeclarator()) return;
+    const { id } = result.parentPath.node;
+    if (id.type !== "ObjectPattern" && id.type !== "ArrayPattern") return;
+    for (const [i, entry] of (id.type === "ObjectPattern"
+      ? id.properties
+      : id.elements
+    ).entries()) {
       if (!entry) continue;
-      let key = i;
-      let binding = entry;
+      let key: string | number | undefined = i;
+      let binding: t.Node = entry;
       if (entry.type === "ObjectProperty") {
         key = staticKey(entry);
         binding = entry.value;
@@ -707,17 +780,24 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
   // 同じ参照が渡る経路だけをたどる。子の props やコールバック内の参照、
   // プロパティの読み取りや計算の結果には、元の値の契約を引き継がない。
-  function checkHookInputs(roots, hook, fnPath, name, contract, suffix = "") {
+  function checkHookInputs(
+    roots: NodePath[],
+    hook: string,
+    fnPath: Fn,
+    name: string,
+    contract: Contract,
+    suffix = "",
+  ) {
     const source = `${hook}()${suffix}`;
     const reason = contract.reason ? `（${contract.reason}）` : "";
-    const pending = roots.map((ref) => ({ ref, path: [] }));
-    const reported = new Set();
-    const visited = new Set();
+    const pending = roots.map((ref) => ({ ref, path: [] as (string | undefined)[] }));
+    const reported = new Set<t.Node>();
+    const visited = new Set<string>();
     for (const { ref, path } of pending) {
       const keys = [...path];
       let value = outerExpression(ref);
       while (value !== fnPath) {
-        const parent = value.parentPath;
+        const parent = value.parentPath!;
         if (parent.isVariableDeclarator() && parent.node.init === value.node) {
           const id = projectedBinding(parent.node.id, keys);
           if (!id) break;
@@ -731,11 +811,11 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
         // Track the path from the enclosing container back to the original reference.
         if (parent.isObjectProperty() && parent.node.value === value.node) {
           keys.push(staticKey(parent.node));
-          value = outerExpression(parent.parentPath);
+          value = outerExpression(parent.parentPath!);
           continue;
         }
         if (parent.isArrayExpression()) {
-          const index = value.key;
+          const index = Number(value.key);
           const unknown = parent.node.elements
             .slice(0, index)
             .some((item) => item?.type === "SpreadElement");
@@ -769,7 +849,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
               fnPath.node.body === value.node));
         if ((!isHookName(target) && !forwarded) || reported.has(parent.node)) break;
         reported.add(parent.node);
-        const loc = ref.node.loc.start;
+        const loc = ref.node.loc!.start;
         const receiver = forwarded ? name : target;
         findings.push({
           rule: "no-unstable-hook-input",
@@ -795,7 +875,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
       if (!isTopLevel(fnPath)) return;
       const expression = bindingExpression(fnPath);
       const ownName = functionName(fnPath, expression);
-      const anonymousDefault = !ownName && expression.parentPath.isExportDefaultDeclaration();
+      const anonymousDefault = !ownName && expression.parentPath?.isExportDefaultDeclaration();
       if (!anonymousDefault && !isHookName(ownName) && !isComponentName(ownName)) return;
       const name = ownName ?? "(anonymous)";
       // Check how a hook result is received, independently of Compiler selection.
@@ -840,7 +920,7 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
               return;
             }
             const { node, kind } = violation;
-            const loc = node.loc.start;
+            const loc = node.loc!.start;
             const reason = c.reason ?? "戻り値の参照が毎回変わる";
             findings.push({
               rule: "require-hook-destructuring",
@@ -889,16 +969,23 @@ function analyzeFile(babel, file, ast, { contracts, aliases, outcomes }) {
 
 /* ------------------------------------------------------------------ 本体 */
 
-function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion } = {}) {
+function createMemoLint({
+  babel,
+  contracts = {},
+  aliases = {},
+  compilerVersion,
+}: { babel: typeof Babel; compilerVersion?: string } & Partial<
+  Pick<Project, "aliases" | "contracts">
+>) {
   const detector = createDetector({ compilerVersion });
-  const outcomesByFile = new Map();
-  const logger = {
+  const outcomesByFile = new Map<string, Outcomes>();
+  const logger: Logger = {
     logEvent(filename, event) {
       detector.logger.logEvent(filename, event);
       if (!event.fnLoc?.start) return;
       const file = path.resolve(filename);
       if (!outcomesByFile.has(file)) outcomesByFile.set(file, new Map());
-      const outcomes = outcomesByFile.get(file);
+      const outcomes = outcomesByFile.get(file)!;
       const { line, column } = event.fnLoc.start;
       const key = locKey(event.fnLoc.start);
       if (event.kind === "CompileSuccess") outcomes.set(key, { kind: "success" });
@@ -934,33 +1021,34 @@ function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion }
     },
   };
 
-  function result({ files = [], astFor }) {
-    const findings = [];
-    const loops = new Map(); // file → [{start, end}]
-    const loopRanges = (file) => {
+  function result({ files = [], astFor }: { files?: string[]; astFor: (file: string) => t.File }) {
+    const findings: Finding[] = [];
+    const loops = new Map<string, t.SourceLocation[]>(); // file → [{start, end}]
+    const loopRanges = (file: string) => {
       if (!loops.has(file)) {
-        const ranges = [];
+        const ranges: t.SourceLocation[] = [];
         const ast = astFor(file);
         babel.traverse(ast, {
           Loop(p) {
-            ranges.push({ start: p.node.loc.start, end: p.node.loc.end });
+            ranges.push(p.node.loc!);
           },
         });
         loops.set(file, ranges);
       }
-      return loops.get(file);
+      return loops.get(file)!;
     };
-    const before = (a, b) => a.line < b.line || (a.line === b.line && a.column <= b.column);
+    const before = (a: Position, b: Position) =>
+      a.line < b.line || (a.line === b.line && a.column <= b.column);
     const detected = detector.result();
     for (const f of detected.findings) {
       const file = f.file ? path.resolve(f.file) : f.file;
-      const inLoop = (loc) =>
+      const inLoop = (loc: Position | null) =>
         !!(file && loc && loopRanges(file).some((r) => before(r.start, loc) && before(loc, r.end)));
       findings.push(...droppedMemoFindings({ ...f, file }, { inLoop }));
     }
     if (!files.length) return { findings };
     for (const file of files.map((f) => path.resolve(f))) {
-      const outcomes = outcomesByFile.get(file) ?? new Map();
+      const outcomes: Outcomes = outcomesByFile.get(file) ?? new Map();
       findings.push(...analyzeFile(babel, file, astFor(file), { contracts, aliases, outcomes }));
     }
     findings.sort(
@@ -973,8 +1061,8 @@ function createMemoLint({ babel, contracts = {}, aliases = {}, compilerVersion }
   return { logger, result };
 }
 
-function formatFinding(f) {
+function formatFinding(f: Finding) {
   return f.message;
 }
 
-module.exports = { createMemoLint, formatFinding, REACT_CONTRACTS, RULES };
+export { createMemoLint, formatFinding, REACT_CONTRACTS, RULES };

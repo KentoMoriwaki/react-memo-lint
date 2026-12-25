@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { reactMemoLint } from "../src/index.mjs";
+import { reactMemoLint } from "react-memo-lint";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -39,7 +39,7 @@ export function withProject(files, config, run) {
 export function oxlint(files, config = {}, rules = {}) {
   return withProject(files, config, (root) => {
     const override = reactMemoLint({ root, rules });
-    override.jsPlugins = [join(packageRoot, "src/oxlint.mjs")];
+    override.jsPlugins = [fileURLToPath(import.meta.resolve("react-memo-lint/oxlint"))];
     writeFileSync(
       join(root, ".oxlintrc.json"),
       JSON.stringify({ plugins: [], categories: { correctness: "off" }, overrides: [override] }),

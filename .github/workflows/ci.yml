@@ -41,6 +41,7 @@ jobs:
         with:
           node-version: 24
       - run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+      - run: npm ci
       - run: npm pack
       - run: test "$(tar -tzf ./*.tgz | grep -c '\.node$')" = 2
       - env:

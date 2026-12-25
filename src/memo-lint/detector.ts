@@ -1,9 +1,7 @@
-"use strict";
-
 /**
  * React Compiler が「hook をまたぐ」ためにメモ化の単位を捨てた所を、Compiler 自身の IR から取り出す。
  *
- * - build と同じ版・同じ設定の Compilerが返す memoIr を、replay.mjs が
+ * - build と同じ版・同じ設定の Compilerが返す memoIr を、replay.ts が
  *   babel-plugin-react-compiler の logger.debugLogIRs と同じ形に戻して渡す。
  *   FlattenReactiveLoopsHIR の時点で scope だった単位のうち、
  *   FlattenScopesWithHooksOrUseHIR の時点で pruned-scope になったものを「hook のせいで捨てられた単位」とする。
@@ -12,10 +10,48 @@
  * memoIr の形は安定した API ではない。必要な pass が来なかったら、黙って 0 件にせずエラーにする。
  */
 
-const path = require("node:path");
+import type { Position } from "../compile.js";
+import type { Place, Instruction, HirFunction, MemoScope, ReactiveBlock, Logger } from "./ir.js";
+import path from "node:path";
+
+type Names = Map<number, string>;
+type Edges = Map<number, Place[]>;
+interface Local {
+  id: number;
+  name: string;
+  loc: Position | null;
+  sourceId: number | null;
+  restParam: boolean;
+  isFunction?: boolean;
+}
+type Flow = ReturnType<typeof flowContext>;
+type Hook = Flow["hooks"][number];
+interface Context {
+  instrs: Instruction[];
+  names: Names;
+  edges: Edges;
+  flow: Flow;
+  hookDerived: Set<number>;
+}
+type Pruned = ReturnType<typeof describeScope> & {
+  roots: ReturnType<typeof crossingRoots>;
+  hoisted: ReturnType<typeof hoistedOf>;
+  declarations?: number;
+  hookOnly?: boolean;
+};
+interface TrackedFunction {
+  name: string | null;
+  loc: Position | null;
+  file: string | null;
+  outcome: string | null;
+  compiled?: boolean;
+  scopesBefore: Set<number>;
+  pruned: Pruned[];
+}
 
 const HOOK_RE = /^use[A-Z0-9]/;
-const isHookName = (name) => typeof name === "string" && (name === "use" || HOOK_RE.test(name));
+const isHookName = (name: string | null) =>
+  typeof name === "string" && (name === "use" || HOOK_RE.test(name));
 
 // これらの命令で作られた値が単位の中にあれば、「キャッシュする値がある」とみなす
 const COMPUTE_KINDS = new Set([
@@ -51,7 +87,7 @@ const OUTCOME_EVENTS = new Set([
   "CompileUnexpectedThrow",
 ]);
 
-function parserPluginsFor(filename) {
+function parserPluginsFor(filename: string): ("typescript" | "jsx")[] {
   const ext = path.extname(filename);
   if (ext === ".tsx") return ["typescript", "jsx"];
   if (ext === ".ts" || ext === ".mts" || ext === ".cts") return ["typescript"];
@@ -60,18 +96,18 @@ function parserPluginsFor(filename) {
 
 /* ------------------------------------------------------------------ IR helpers */
 
-const locOf = (loc) =>
+const locOf = (loc: { start: Position } | null) =>
   loc && typeof loc === "object" && loc.start
     ? { line: loc.start.line, column: loc.start.column }
     : null;
 
-function placeName(place) {
+function placeName(place?: Place) {
   const n = place?.identifier?.name;
   return n && n.kind === "named" ? n.value : null;
 }
 
 /** 値を書き込む place（lvalue と、StoreLocal / StoreContext / Destructure の宛先）。Declare は値を作らないので含めない */
-function writtenPlaces(instr) {
+function writtenPlaces(instr: Instruction) {
   const out = [instr.lvalue];
   const v = instr.value;
   if ((v.kind === "StoreLocal" || v.kind === "StoreContext") && v.lvalue?.place)
@@ -91,7 +127,7 @@ function writtenPlaces(instr) {
 }
 
 /** 代入元（StoreLocal / StoreContext / Destructure の value） */
-function sourcePlace(instr) {
+function sourcePlace(instr: Instruction) {
   const v = instr.value;
   if (v.kind === "StoreLocal" || v.kind === "StoreContext" || v.kind === "Destructure")
     return v.value;
@@ -99,11 +135,11 @@ function sourcePlace(instr) {
 }
 
 /** 値の流れ: 代入、読み出し、phi。id → 流れ先の place の配列 */
-function valueFlow(fn, instrs) {
-  const edges = new Map();
-  const add = (from, to) => {
+function valueFlow(fn: HirFunction, instrs: Instruction[]) {
+  const edges: Edges = new Map();
+  const add = (from: Place, to: Place) => {
     if (!edges.has(from.identifier.id)) edges.set(from.identifier.id, []);
-    edges.get(from.identifier.id).push(to);
+    edges.get(from.identifier.id)!.push(to);
   };
   for (const instr of instrs) {
     const src = sourcePlace(instr);
@@ -121,11 +157,11 @@ function valueFlow(fn, instrs) {
 }
 
 /** start から値の流れをたどって届く place をすべて返す */
-function reach(edges, starts) {
-  const seen = new Map();
+function reach(edges: Edges, starts: Place[]) {
+  const seen = new Map<number, Place>();
   const queue = [...starts];
   while (queue.length) {
-    const p = queue.pop();
+    const p = queue.pop()!;
     if (seen.has(p.identifier.id)) continue;
     seen.set(p.identifier.id, p);
     for (const next of edges.get(p.identifier.id) ?? []) queue.push(next);
@@ -133,15 +169,15 @@ function reach(edges, starts) {
   return [...seen.values()];
 }
 
-function allInstructions(fn) {
+function allInstructions(fn: HirFunction) {
   const out = [];
   for (const [, block] of fn.body.blocks) for (const instr of block.instructions) out.push(instr);
   return out;
 }
 
 /** 一時変数の id → 呼び出し先の名前（LoadGlobal / LoadLocal / PropertyLoad から） */
-function calleeNames(instrs) {
-  const names = new Map();
+function calleeNames(instrs: Instruction[]) {
+  const names: Names = new Map();
   for (const instr of instrs) {
     const v = instr.value;
     let name = null;
@@ -154,17 +190,17 @@ function calleeNames(instrs) {
   return names;
 }
 
-function callName(instr, names) {
+function callName(instr: Instruction, names: Names) {
   const v = instr.value;
-  if (v.kind === "CallExpression") return names.get(v.callee.identifier.id) ?? null;
-  if (v.kind === "MethodCall") return names.get(v.property.identifier.id) ?? null;
+  if (v.kind === "CallExpression") return names.get(v.callee!.identifier.id) ?? null;
+  if (v.kind === "MethodCall") return names.get((v.property as Place).identifier.id) ?? null;
   return null;
 }
 
-const isCall = (instr) =>
+const isCall = (instr: Instruction) =>
   instr.value.kind === "CallExpression" || instr.value.kind === "MethodCall";
 
-function label(instr, name) {
+function label(instr: Instruction, name: string | null) {
   switch (instr.value.kind) {
     case "CallExpression":
     case "MethodCall":
@@ -184,11 +220,12 @@ function label(instr, name) {
 }
 
 /** 捨てられた単位 1 つについて、報告に要る情報を集める */
-function describeScope(fn, scope, ctx) {
+function describeScope(fn: HirFunction, scope: MemoScope, ctx: Context) {
   const { instrs, names, edges, hookDerived } = ctx;
   const sid = scope.id;
-  const inRange = (instr) => instr.id >= scope.range.start && instr.id < scope.range.end;
-  const inScope = (place) => place?.identifier?.scope?.id === sid;
+  const inRange = (instr: Instruction) =>
+    instr.id >= scope.range.start && instr.id < scope.range.end;
+  const inScope = (place?: Place) => place?.identifier?.scope?.id === sid;
 
   const hooks = [];
   const scoped = [];
@@ -232,7 +269,7 @@ function describeScope(fn, scope, ctx) {
       const touched = instr.effects.find((e) => MUTATE_EFFECTS.has(e.kind) && inScope(e.value));
       if (touched && (!extendedBy || instr.id > extendedBy.id)) {
         const hoisted =
-          instr.value.kind === "StoreContext" && hookDerived.has(touched.value.identifier.id)
+          instr.value.kind === "StoreContext" && hookDerived.has(touched.value!.identifier.id)
             ? placeName(touched.value)
             : null;
         extendedBy = {
@@ -267,7 +304,7 @@ function describeScope(fn, scope, ctx) {
   }
 
   // 毎 render 計算される変数: 単位の値から、代入・読み出し・phi をたどって届く名前。hook の戻り値から来たものは除く
-  const values = [];
+  const values: string[] = [];
   for (const p of reach(edges, scoped)) {
     const n = placeName(p);
     if (n && !hookDerived.has(p.identifier.id) && !values.includes(n)) values.push(n);
@@ -295,19 +332,19 @@ function describeScope(fn, scope, ctx) {
 const FLOW_EFFECTS = new Set(["CreateFrom", "Assign", "Alias", "MaybeAlias", "Capture"]);
 
 /** instruction が読む place（関数式は、つかんだ外の値） */
-function operandPlaces(instr) {
+function operandPlaces(instr: Instruction) {
   const v = instr.value;
   if (v.kind === "FunctionExpression" || v.kind === "ObjectMethod")
     return [...(v.loweredFunc?.func?.context ?? [])];
-  const out = [];
-  const walk = (x, depth) => {
+  const out: Place[] = [];
+  const walk = (x: unknown, depth: number) => {
     if (!x || typeof x !== "object" || depth > 8) return;
     if (Array.isArray(x)) {
       for (const y of x) walk(y, depth + 1);
       return;
     }
-    if (x.kind === "Identifier" && x.identifier && "effect" in x) {
-      out.push(x);
+    if ("kind" in x && x.kind === "Identifier" && "identifier" in x && "effect" in x) {
+      out.push(x as Place);
       return;
     }
     for (const [k, y] of Object.entries(x))
@@ -318,10 +355,10 @@ function operandPlaces(instr) {
 }
 
 /** 関数ごとに 1 回だけ作る: 定義、値の逆向きの流れ（effect から）、hook の呼び出し */
-function flowContext(fn, instrs, names) {
-  const defs = new Map(); // identifier id → 定義した instruction の id
-  const defInstr = new Map(); // identifier id → 定義した instruction（lvalue と、代入先）
-  const locals = new Map(); // 宣言した名前のある変数の identifier id → {name, id, loc, sourceId, restParam}
+function flowContext(fn: HirFunction, instrs: Instruction[], names: Names) {
+  const defs = new Map<number, number>(); // identifier id → 定義した instruction の id
+  const defInstr = new Map<number, Instruction>(); // identifier id → 定義した instruction（lvalue と、代入先）
+  const locals = new Map<number, Local>(); // 宣言した名前のある変数の identifier id → {name, id, loc, sourceId, restParam}
   const paramIds = new Set(
     fn.params.map((p) => (p.kind === "Identifier" ? p : p.place).identifier.id),
   );
@@ -339,10 +376,10 @@ function flowContext(fn, instrs, names) {
           ? [v.lvalue.place]
           : [];
     // 引数の分割代入の残り（{ a, ...rest }）は、関数の入口で作る新しい object
-    const restIds = new Set();
+    const restIds = new Set<number>();
     if (v.kind === "Destructure" && src && paramIds.has(src.identifier.id)) {
-      const pat = v.lvalue.pattern;
-      for (const x of [...(pat.properties ?? []), ...(pat.items ?? [])])
+      const pat = v.lvalue!.pattern!;
+      for (const x of pat.kind === "ObjectPattern" ? pat.properties : pat.items)
         if (x?.kind === "Spread") restIds.add(x.place.identifier.id);
     }
     for (const p of declared) {
@@ -364,7 +401,7 @@ function flowContext(fn, instrs, names) {
     l.isFunction =
       !!src && (src.value.kind === "FunctionExpression" || src.value.kind === "ObjectMethod");
   }
-  const phiOperands = new Map();
+  const phiOperands = new Map<number, Place[]>();
   for (const [, block] of fn.body.blocks) {
     const first = block.instructions[0]?.id ?? block.terminal.id;
     for (const phi of block.phis ?? []) {
@@ -373,10 +410,10 @@ function flowContext(fn, instrs, names) {
     }
   }
   // 逆向き: into → [{from, capture}]
-  const back = new Map();
-  const addBack = (into, from, capture) => {
+  const back = new Map<number, { from: number; capture: boolean }[]>();
+  const addBack = (into: number, from: number, capture: boolean) => {
     if (!back.has(into)) back.set(into, []);
-    back.get(into).push({ from, capture });
+    back.get(into)!.push({ from, capture });
   };
   for (const instr of instrs) {
     for (const e of instr.effects ?? []) {
@@ -393,20 +430,20 @@ function flowContext(fn, instrs, names) {
 }
 
 /** 書き換えられうるとされた place から、逆向きにたどって最初に届く、宣言された変数 */
-function rootsOf(place, transitive, flow) {
-  const roots = new Map();
-  const seen = new Set();
-  const via = new Map(); // 根 → 通ってきた関数の名前
-  const queue = [{ id: place.identifier.id, transitive, path: [] }];
+function rootsOf(place: Place, transitive: boolean, flow: Flow) {
+  const roots = new Map<number, Local>();
+  const seen = new Set<string>();
+  const via = new Map<number, string[]>(); // 根 → 通ってきた関数の名前
+  const queue = [{ id: place.identifier.id, transitive, path: [] as string[] }];
   while (queue.length) {
-    const { id, transitive: t, path } = queue.shift();
+    const { id, transitive: t, path } = queue.shift()!;
     const key = `${id}:${t}`;
     if (seen.has(key)) continue;
     seen.add(key);
     let tt = t;
     let next = path;
-    if (flow.locals.has(id)) {
-      const local = flow.locals.get(id);
+    const local = flow.locals.get(id);
+    if (local) {
       if (!roots.has(id)) {
         roots.set(id, local);
         via.set(id, path);
@@ -448,11 +485,11 @@ const CREATING = new Set([
 ]);
 
 /** その宣言の値が、from 以降の範囲で、何も作らずに（読み出し、分割代入、条件だけで）できているか */
-function cheapDeclaration(id, from, flow) {
-  const seen = new Set();
+function cheapDeclaration(id: number, from: number, flow: Flow) {
+  const seen = new Set<number>();
   const queue = [id];
   while (queue.length) {
-    const cur = queue.pop();
+    const cur = queue.pop()!;
     if (seen.has(cur)) continue;
     seen.add(cur);
     const def = flow.defs.get(cur);
@@ -468,13 +505,13 @@ function cheapDeclaration(id, from, flow) {
   return true;
 }
 
-function movability(hook, from, moving, flow) {
-  const carry = new Map();
-  const seen = new Set();
+function movability(hook: Hook, from: number, moving: Set<number>, flow: Flow) {
+  const carry = new Map<number, Pick<Local, "id" | "name" | "loc">>();
+  const seen = new Set<number>();
   const queue = [...(hook.instr.value.args ?? []).map((a) => (a.kind === "Spread" ? a.place : a))];
   // 関数式の引数は、つかんだ外の値をたどる
   while (queue.length) {
-    const p = queue.pop();
+    const p = queue.pop()!;
     const id = p.identifier.id;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -508,10 +545,14 @@ function movability(hook, from, moving, flow) {
  * 単位の中で、hook より前に作られ、hook より後ろで「書き換えられるかも」とされた値（根）を集める。
  * 根ごとに: 書き換えられうるとされた場所、またいだ hook、hook を根より前に移せるか。
  */
-function crossingRoots(scope, ctx) {
+function crossingRoots(scope: MemoScope, ctx: Context) {
   const { instrs, names, flow, hookDerived } = ctx;
-  const inRange = (id) => id >= scope.range.start && id < scope.range.end;
-  const byRoot = new Map();
+  const inRange = (id: number) => id >= scope.range.start && id < scope.range.end;
+  type Root = ReturnType<typeof rootsOf>[number] & {
+    endpoints: { id: number; loc: Position | null; what: string }[];
+    hooks: Map<number, Hook>;
+  };
+  const byRoot = new Map<number, Root>();
   for (const instr of instrs) {
     if (!inRange(instr.id) || !Array.isArray(instr.effects)) continue;
     // 巻き上げた変数の宣言（StoreContext による初期化）は、巻き上げとして別に扱う
@@ -538,11 +579,15 @@ function crossingRoots(scope, ctx) {
           crossed = flow.hooks.filter((h) => h.id === src.id);
         }
         if (!crossed.length) continue;
-        const r = byRoot.get(root.identifierId) ?? { ...root, endpoints: [], hooks: new Map() };
+        const r: Root = byRoot.get(root.identifierId) ?? {
+          ...root,
+          endpoints: [],
+          hooks: new Map(),
+        };
         if (!r.via || root.via.length < r.via.length) r.via = root.via; // いちばん短い経路
         const callee = callName(instr, names);
         const recv =
-          instr.value.kind === "MethodCall" ? names.get(instr.value.receiver.identifier.id) : null;
+          instr.value.kind === "MethodCall" ? names.get(instr.value.receiver!.identifier.id) : null;
         const what = callee
           ? `${recv ? `${recv}.` : ""}${callee}(…)`
           : instr.value.kind === "StoreContext"
@@ -582,9 +627,9 @@ function crossingRoots(scope, ctx) {
  * 単位の中で、宣言より前に使われた変数（巻き上げ）をすべて集める。
  * hook の戻り値（setter など）も、関数宣言も、const も同じ仕組み: 最初に使う所から宣言までが 1 つの単位になる。
  */
-function hoistedOf(scope, ctx) {
+function hoistedOf(scope: MemoScope, ctx: Context) {
   const { instrs, edges, hookDerived } = ctx;
-  const inRange = (i) => i.id >= scope.range.start && i.id < scope.range.end;
+  const inRange = (i: Instruction) => i.id >= scope.range.start && i.id < scope.range.end;
   const out = [];
   for (const d of instrs) {
     if (
@@ -593,8 +638,8 @@ function hoistedOf(scope, ctx) {
       !/^Hoisted/.test(d.value.lvalue?.kind ?? "")
     )
       continue;
-    const id = d.value.lvalue.place.identifier.id;
-    const name = placeName(d.value.lvalue.place);
+    const id = d.value.lvalue!.place!.identifier.id;
+    const name = placeName(d.value.lvalue!.place);
     const store = instrs.find(
       (j) =>
         j.value.kind === "StoreContext" &&
@@ -625,19 +670,22 @@ function hoistedOf(scope, ctx) {
     if (!ctx.flow.hooks.some((h) => h.id > from && h.id < store.id)) continue;
     // その closure を、宣言より後ろに動かせるか（宣言までの間で読まれていない）
     const userMovable =
+      user != null &&
       userId != null &&
       !instrs.some(
         (j) =>
           j.id > user.id &&
           j.id < store.id &&
           (j.value.kind === "LoadLocal" || j.value.kind === "LoadContext") &&
-          j.value.place.identifier.id === userId,
+          j.value.place!.identifier.id === userId,
       );
     out.push({
       name,
       declLoc: locOf(store.loc),
-      fromHook: hookDerived.has(id) || hookDerived.has(store.value.value?.identifier?.id),
-      kind: d.value.lvalue.kind,
+      fromHook:
+        hookDerived.has(id) ||
+        (!!store.value.value && hookDerived.has(store.value.value.identifier.id)),
+      kind: d.value.lvalue!.kind,
       user: user ? { name: userName, loc: locOf(user.loc), movable: userMovable } : null,
     });
   }
@@ -645,7 +693,7 @@ function hoistedOf(scope, ctx) {
 }
 
 /** hook の戻り値と、そこから代入・読み出しで届く place の id */
-function hookDerivedIds(instrs, names, edges) {
+function hookDerivedIds(instrs: Instruction[], names: Names, edges: Edges) {
   const starts = instrs
     .filter((i) => isCall(i) && isHookName(callName(i, names)))
     .map((i) => i.lvalue);
@@ -653,15 +701,15 @@ function hookDerivedIds(instrs, names, edges) {
 }
 
 /** final reactive function から、pruned-scope ごとの declarations の数を取る */
-function prunedDeclarations(reactiveFn) {
-  const counts = new Map();
-  const walk = (block) => {
+function prunedDeclarations(reactiveFn: { body: ReactiveBlock }) {
+  const counts = new Map<number, number>();
+  const walk = (block: ReactiveBlock) => {
     for (const s of block) {
       if (s.kind === "pruned-scope") counts.set(s.scope.id, s.scope.declarations.size);
       if (s.kind === "scope" || s.kind === "pruned-scope") walk(s.instructions);
       else if (s.kind === "terminal") {
         const t = s.terminal;
-        for (const k of ["consequent", "alternate", "block", "handler", "loop"])
+        for (const k of ["consequent", "alternate", "block", "handler", "loop"] as const)
           if (Array.isArray(t[k])) walk(t[k]);
         if (Array.isArray(t.cases)) for (const c of t.cases) if (c.block) walk(c.block);
       }
@@ -673,7 +721,7 @@ function prunedDeclarations(reactiveFn) {
 
 /* ------------------------------------------------------------------ detector */
 
-const locKey = (loc) => (loc ? `${loc.line}:${loc.column}` : "?");
+const locKey = (loc: Position | null) => (loc ? `${loc.line}:${loc.column}` : "?");
 
 /**
  * Compiler の logger として使う検出器を作る。
@@ -685,12 +733,18 @@ const locKey = (loc) => (loc ? `${loc.line}:${loc.column}` : "?");
  *   const {findings} = detector.result();
  */
 function createDetector({ compilerVersion = "unknown" } = {}) {
-  const functions = [];
-  const errors = [];
-  const seenPasses = new Set();
-  let cur = null;
+  const functions: TrackedFunction[] = [];
+  const errors: {
+    file: string;
+    kind: string;
+    fnName: string | null;
+    loc: Position | null;
+    reason: string | null;
+  }[] = [];
+  const seenPasses = new Set<string>();
+  let cur: TrackedFunction | null = null;
 
-  const logger = {
+  const logger: Logger = {
     logEvent(filename, event) {
       if (!OUTCOME_EVENTS.has(event.kind)) return;
       const key = locKey(locOf(event.fnLoc));
@@ -743,18 +797,26 @@ function createDetector({ compilerVersion = "unknown" } = {}) {
         const instrs = allInstructions(fn);
         const names = calleeNames(instrs);
         const edges = valueFlow(fn, instrs);
-        const ctx = { instrs, names, edges, hookDerived: hookDerivedIds(instrs, names, edges) };
-        ctx.flow = flowContext(fn, instrs, names);
+        const ctx = {
+          instrs,
+          names,
+          edges,
+          hookDerived: hookDerivedIds(instrs, names, edges),
+          flow: flowContext(fn, instrs, names),
+        };
         for (const [, b] of fn.body.blocks) {
           const t = b.terminal;
-          if (t.kind === "pruned-scope" && cur.scopesBefore.has(t.scope.id)) {
-            const d = describeScope(fn, t.scope, ctx);
-            d.roots = crossingRoots(t.scope, ctx);
-            d.hoisted = hoistedOf(t.scope, ctx);
-            cur.pruned.push(d);
+          if (t.kind !== "pruned-scope") continue;
+          if (!t.scope) throw new Error("Compiler IR is missing a pruned scope");
+          if (cur.scopesBefore.has(t.scope.id)) {
+            cur.pruned.push({
+              ...describeScope(fn, t.scope, ctx),
+              roots: crossingRoots(t.scope, ctx),
+              hoisted: hoistedOf(t.scope, ctx),
+            });
           }
         }
-        cur.scopesBefore = null; // IR を持ち続けない
+        cur.scopesBefore.clear(); // IR を持ち続けない
       } else if (v.kind === "reactive" && v.name === "PruneHoistedContexts") {
         const decls = prunedDeclarations(v.value);
         for (const p of cur.pruned) p.declarations = decls.get(p.scopeId) ?? 0;
@@ -797,7 +859,8 @@ function createDetector({ compilerVersion = "unknown" } = {}) {
 /* ------------------------------------------------------------------ message */
 
 /** 人が読む 1 件分のメッセージ */
-function formatFinding(f) {
+export type Dropped = ReturnType<ReturnType<typeof createDetector>["result"]>["findings"][number];
+function formatFinding(f: Dropped) {
   const named = f.values.map((v) => `\`${v}\``);
   const anon = [...new Set(f.unnamed)].map((u) => `\`${u}\``);
   const vals =
@@ -826,4 +889,4 @@ function formatFinding(f) {
   );
 }
 
-module.exports = { createDetector, formatFinding, parserPluginsFor };
+export { createDetector, formatFinding, parserPluginsFor };

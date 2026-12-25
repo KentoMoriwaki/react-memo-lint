@@ -1,3 +1,5 @@
+import type { ReactCompilerOptions } from "../compiler/index.js";
+
 // Keep lint and every runtime transform on exactly the same Compiler.
 export const compilerOptions = {
   compilationMode: "infer",
@@ -5,7 +7,7 @@ export const compilerOptions = {
   panicThreshold: "none",
   // Vitest transforms for SSR, which the Compiler would leave unmemoized.
   outputMode: "client",
-};
+} satisfies ReactCompilerOptions;
 
 // COMPILER_OPTIONS of eslint-plugin-react-hooks, whose Compiler rules are
 // reported from this Compiler instead of the copy bundled in the plugin.
@@ -26,4 +28,4 @@ export const lintOptions = {
     validateHooksUsage: true,
     validateNoDerivedComputationsInEffects: true,
   },
-};
+} satisfies ReactCompilerOptions;

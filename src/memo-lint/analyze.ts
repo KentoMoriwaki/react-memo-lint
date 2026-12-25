@@ -1,12 +1,14 @@
+import type { Compilation } from "../compile.js";
+import type { Project } from "../project.js";
 import babel from "@babel/core";
-import { explainDropped } from "../inspect.mjs";
-import { suppressesReact } from "../suppression.mjs";
-import { version } from "../version.mjs";
-import detector from "./detector.cjs";
-import { createMemoLint } from "./memo-lint.cjs";
-import { replay } from "./replay.mjs";
+import { explainDropped } from "../inspect.js";
+import { suppressesReact } from "../suppression.js";
+import { version } from "../version.js";
+import { parserPluginsFor } from "./detector.js";
+import { createMemoLint } from "./memo-lint.js";
+import { replay } from "./replay.js";
 
-const fixes = {
+const fixes: Record<string, string> = {
   "used-as-input": "必要な値だけを渡すか、子コンポーネントに処理を分けてください。",
   "forwarded-by-hook": "呼び出し元に返す値を、入力が同じなら参照も同じになる形にしてください。",
   "destructure-result": "宣言時に分割代入で必要な要素だけを取り出してください。",
@@ -24,15 +26,21 @@ const fixes = {
 
 // Both paths inspect the exact source and IR of one transform. Vite only needs
 // the dropped scopes and suppression comments, not the other Oxlint rules.
-export function analyze(filename, text, result, project, { vite = false } = {}) {
-  let ast;
+export function analyze(
+  filename: string,
+  text: string,
+  result: Compilation,
+  project: Project | undefined,
+  { vite = false } = {},
+) {
+  let ast: babel.types.File | undefined;
   const astFor = () =>
     (ast ??= babel.parseSync(text, {
       filename,
       babelrc: false,
       configFile: false,
-      parserOpts: { plugins: detector.parserPluginsFor(filename) },
-    }));
+      parserOpts: { plugins: parserPluginsFor(filename) },
+    })!);
   const lint = createMemoLint({
     babel,
     contracts: project?.contracts,
@@ -44,14 +52,14 @@ export function analyze(filename, text, result, project, { vite = false } = {}) 
   const dropped = findings.filter((f) => f.rule === "no-dropped-memoization");
   if (dropped.length) explainDropped(filename, text, astFor(), result, dropped);
   for (const finding of findings) {
-    if (fixes[finding.kind]) finding.message += "\n" + fixes[finding.kind];
+    if (finding.kind && fixes[finding.kind]) finding.message += "\n" + fixes[finding.kind];
   }
   if (vite && /(?:eslint|oxlint)/.test(text)) {
-    for (const comment of astFor().comments) {
+    for (const comment of astFor().comments ?? []) {
       if (suppressesReact(comment.value))
         findings.push({
           rule: "no-lint-suppression",
-          loc: comment.loc.start,
+          loc: comment.loc!.start,
           message: "React のルールや lint 全体を無効にするコメントを削除してください。",
         });
     }

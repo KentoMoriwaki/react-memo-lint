@@ -1,12 +1,14 @@
+import type { Context, Node } from "@oxlint/plugins";
+import type { Config } from "./inventory.js";
 import { dirname } from "node:path";
 import ts from "typescript";
-import { configFor } from "./inventory.mjs";
-import { findProject } from "./project.mjs";
+import { configFor } from "./inventory.js";
+import { findProject } from "./project.js";
 
 // Oxlint's JS rules have no type information. Resolve only the expressions that
 // need it, with the same TypeScript projects as the Vite plugin.
-const programs = new Map();
-export function programFor(filename, text) {
+const programs = new Map<string, ts.Program>();
+export function programFor(filename: string, text: string) {
   const project = findProject(dirname(filename));
   const config = project && configFor(project, filename);
   const key = config?.path ?? "";
@@ -19,7 +21,12 @@ export function programFor(filename, text) {
   return program;
 }
 
-export function loadProgram(config, filename, previous, sourceFor) {
+export function loadProgram(
+  config: Config | undefined,
+  filename: string,
+  previous: ts.Program | undefined,
+  sourceFor: (path: string) => string | undefined,
+) {
   const options = config?.options ?? {
     jsx: ts.JsxEmit.Preserve,
     strict: true,
@@ -39,12 +46,16 @@ export function loadProgram(config, filename, previous, sourceFor) {
   });
 }
 
-export function expressionType(context, expression) {
+export function expressionType(context: Context, expression: Node) {
   const program = programFor(context.filename, context.sourceCode.text);
   const file = program.getSourceFile(context.filename);
   if (!file) return undefined;
   const [start, end] = expression.range;
-  let node = ts.getTokenAtPosition(file, start);
+  // This helper is available at runtime but omitted from the public declarations.
+  const { getTokenAtPosition } = ts as typeof ts & {
+    getTokenAtPosition(file: ts.SourceFile, offset: number): ts.Node;
+  };
+  let node = getTokenAtPosition(file, start);
   while (node && node.end <= end) {
     if (node.end === end && node.getStart(file) === start)
       return program.getTypeChecker().getTypeAtLocation(node);

@@ -1,16 +1,23 @@
-import { unselectedTargets } from "./compile.mjs";
-import { configFor, targetsIn } from "./inventory.mjs";
-import { loadProgram } from "./types.mjs";
+import type ts from "typescript";
+import type { Config, Target } from "./inventory.js";
+import type { Project } from "./project.js";
+import type { EventLocation } from "./compile.js";
+import { unselectedTargets } from "./compile.js";
+import { configFor, targetsIn } from "./inventory.js";
+import { loadProgram } from "./types.js";
 
 // A JSX tag can identify a component in another module, even one that
 // returns null. Check it when both transforms are known, in either order.
-export function createCoverage(project) {
-  const sources = new Map();
-  const locations = new Map();
-  const programs = new Map();
-  const importers = new Map();
+export function createCoverage(project: Project) {
+  const sources = new Map<string, string>();
+  const locations = new Map<string, EventLocation[]>();
+  const programs = new Map<
+    Config | undefined,
+    { program: ts.Program; targets: Map<string, Target[]> }
+  >();
+  const importers = new Map<string, Set<string>>();
 
-  function targets(file) {
+  function targets(file: string) {
     const config = configFor(project, file);
     let cached = programs.get(config);
     if (!cached?.program.getSourceFile(file)) {
@@ -19,10 +26,10 @@ export function createCoverage(project) {
       programs.set(config, cached);
     }
     if (!cached.targets.has(file)) cached.targets.set(file, targetsIn(cached.program, file));
-    return cached.targets.get(file);
+    return cached.targets.get(file)!;
   }
 
-  return (filename, text, events) => {
+  return (filename: string, text: string, events: EventLocation[]) => {
     if (sources.has(filename)) {
       for (const users of importers.values()) users.delete(filename);
     }
@@ -41,7 +48,7 @@ export function createCoverage(project) {
     for (const target of candidates) {
       if (target.file === filename) continue;
       if (!importers.has(target.file)) importers.set(target.file, new Set());
-      importers.get(target.file).add(filename);
+      importers.get(target.file)!.add(filename);
     }
     for (const user of importers.get(filename) ?? []) {
       candidates.push(...targets(user).filter((target) => target.file === filename));

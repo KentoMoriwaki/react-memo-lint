@@ -1,16 +1,19 @@
+import type { CreateRule, Context } from "@oxlint/plugins";
+import type ts from "typescript";
+import type { EventLocation } from "../compile.js";
 import { dirname, resolve } from "node:path";
-import { hookName } from "../ast.mjs";
-import { compileSource, unselectedTargets } from "../compile.mjs";
-import { targetsIn } from "../inventory.mjs";
-import { programFor } from "../types.mjs";
-import { perText } from "../per-text.mjs";
-import { findProject } from "../project.mjs";
-import { RULES } from "./memo-lint.cjs";
-import { analyze } from "./analyze.mjs";
+import { hookName } from "../ast.js";
+import { compileSource, unselectedTargets } from "../compile.js";
+import { targetsIn } from "../inventory.js";
+import { programFor } from "../types.js";
+import { perText } from "../per-text.js";
+import { findProject } from "../project.js";
+import { RULES } from "./memo-lint.js";
+import { analyze } from "./analyze.js";
 
 // Oxlint can only report positions in the current text. Vite also correlates
 // targets in other modules once both sources have actually been transformed.
-export function selectionFindings(program, file, events) {
+export function selectionFindings(program: ts.Program, file: string, events: EventLocation[]) {
   const targets = targetsIn(program, file).filter(
     (target) => target.file === file && !target.optOut,
   );
@@ -26,7 +29,11 @@ export function selectionFindings(program, file, events) {
 }
 
 // Compile once per text. Keep only positions and findings, never the Compiler's IR.
-const analysis = perText((filename, text) => {
+const analysis = perText<{
+  findings: ReturnType<typeof analyze>;
+  locations: EventLocation[];
+  selection?: ReturnType<typeof selectionFindings>;
+}>((filename, text) => {
   const file = resolve(filename);
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   return {
@@ -35,7 +42,7 @@ const analysis = perText((filename, text) => {
   };
 });
 
-function findings(context, rule) {
+function findings(context: Context, rule: string) {
   const result = analysis(context);
   if (rule !== "require-compilation") return result.findings;
   const file = resolve(context.filename);
@@ -46,7 +53,7 @@ function findings(context, rule) {
   ));
 }
 
-function memoRule(rule) {
+function memoRule(rule: string): CreateRule {
   return {
     meta: { type: "problem", schema: [] },
     create(context) {

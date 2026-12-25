@@ -2,3 +2,4 @@ compiler/
 .compiler/
 node_modules/
 *.tgz
+dist/

@@ -1,3 +1,5 @@
+import type { SourceCode, Scope, CreateRule, ESTree } from "@oxlint/plugins";
+import type { Node, MaybeNode } from "./ast.js";
 import {
   hookName,
   isFunction,
@@ -6,12 +8,12 @@ import {
   reactReference,
   unwrap,
   walk,
-} from "./ast.mjs";
+} from "./ast.js";
 
 const manual = new Set(["useMemo", "useCallback", "memo"]);
 
-function moduleBinding(source, id) {
-  for (let scope = source.getScope(id); scope; scope = scope.upper) {
+function moduleBinding(source: SourceCode, id: Node & { name: string }) {
+  for (let scope: Scope | null = source.getScope(id); scope; scope = scope.upper) {
     if (scope.set.get(id.name)?.defs.length)
       return scope.type === "module" || scope.type === "global";
   }
@@ -20,19 +22,19 @@ function moduleBinding(source, id) {
 
 // A memo with fixed dependencies may be keeping an instance alive for the
 // entire mount. Distinguish imported factories from globals such as Math.max.
-function lifetimeInitializer(source, call) {
+function lifetimeInitializer(source: SourceCode, call: ESTree.CallExpression) {
   const [init, deps] = call.arguments.map(unwrap);
   if (!isFunction(init) || deps?.type !== "ArrayExpression") return;
-  function constant(expr) {
+  function constant(expr: MaybeNode): boolean {
     const node = unwrap(expr);
     if (node?.type === "Literal") return true;
     if (node?.type === "Identifier") return moduleBinding(source, node) !== false;
     return node?.type === "MemberExpression" && !node.computed && constant(node.object);
   }
   if (!deps.elements.every(constant)) return;
-  let value = init.body;
+  let value: MaybeNode = init.body;
   if (value.type === "BlockStatement") {
-    let returned;
+    let returned: MaybeNode;
     walk(
       source,
       value,
@@ -52,14 +54,14 @@ function lifetimeInitializer(source, call) {
   if (root.type === "Identifier" && moduleBinding(source, root)) return value.callee;
 }
 
-function hasComparator(call) {
+function hasComparator(call: ESTree.CallExpression) {
   const cmp = unwrap(call.arguments[1]);
   if (!cmp || (cmp.type === "Literal" && cmp.value === null)) return false;
   if (cmp.type === "Identifier" && cmp.name === "undefined") return false;
   return !(cmp.type === "UnaryExpression" && cmp.operator === "void");
 }
 
-export const noManualMemoization = {
+export const noManualMemoization: CreateRule = {
   meta: {
     type: "problem",
     schema: [],
@@ -73,25 +75,28 @@ export const noManualMemoization = {
   },
   create(context) {
     const source = context.sourceCode;
-    const references = new Map();
-    const called = new Set();
-    function remember(node, name) {
-      if (manual.has(name)) references.set(node, name);
+    const references = new Map<Node, string>();
+    const called = new Set<Node>();
+    function remember(node: Node, name?: string) {
+      if (name && manual.has(name)) references.set(node, name);
     }
-    function report(node, name) {
+    function report(node: Node, name: string) {
       context.report({ node, messageId: "violation", data: { name } });
     }
     return {
       ImportSpecifier(node) {
-        if (node.parent.source.value === "react")
-          remember(node, node.imported.name ?? node.imported.value);
+        if (node.parent.type === "ImportDeclaration" && node.parent.source.value === "react")
+          remember(
+            node,
+            node.imported.type === "Identifier" ? node.imported.name : node.imported.value,
+          );
       },
       ExportSpecifier(node) {
-        if (node.parent.source?.value === "react")
-          remember(node, node.local.name ?? node.local.value);
+        if (node.parent.type === "ExportNamedDeclaration" && node.parent.source?.value === "react")
+          remember(node, node.local.type === "Identifier" ? node.local.name : node.local.value);
       },
       MemberExpression(node) {
-        if (manual.has(propertyName(node)) && reactNamespace(source, node.object))
+        if (manual.has(propertyName(node) ?? "") && reactNamespace(source, node.object))
           remember(node, propertyName(node));
       },
       VariableDeclarator(node) {
@@ -101,7 +106,7 @@ export const noManualMemoization = {
       },
       CallExpression(call) {
         const ref = reactReference(source, call.callee);
-        if (!manual.has(ref?.name)) return;
+        if (!ref?.name || !manual.has(ref.name)) return;
         called.add(ref.node);
         const node = call.callee;
         if (ref.name === "useMemo") {

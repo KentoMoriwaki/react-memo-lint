@@ -1,8 +1,22 @@
+import type { Project } from "./project.js";
 import ts from "typescript";
-import { componentName, hookName } from "./ast.mjs";
+import { componentName, hookName } from "./ast.js";
 import { dirname, resolve } from "node:path";
 
-function isFunction(node) {
+type Candidate =
+  | ts.ArrowFunction
+  | ts.FunctionExpression
+  | ts.FunctionDeclaration
+  | ts.MethodDeclaration;
+export interface Target {
+  file: string;
+  name: string;
+  line: number;
+  column: number;
+  optOut: boolean;
+}
+
+function isFunction(node: ts.Node): node is Candidate {
   return (
     node &&
     (ts.isArrowFunction(node) ||
@@ -12,7 +26,7 @@ function isFunction(node) {
   );
 }
 
-function nameOf(node) {
+function nameOf(node: ts.Node) {
   if (ts.isComputedPropertyName(node) && ts.isStringLiteral(node.expression))
     return node.expression.text;
   if (ts.isIdentifier(node)) return node.text;
@@ -20,7 +34,7 @@ function nameOf(node) {
   if (ts.isStringLiteral(node)) return node.text;
 }
 
-function isWrapper(node) {
+function isWrapper(node: ts.Node) {
   return (
     ts.isParenthesizedExpression(node) ||
     ts.isAsExpression(node) ||
@@ -31,14 +45,14 @@ function isWrapper(node) {
   );
 }
 
-function unwrap(node) {
+function unwrap(node: ts.Node) {
   while (node && isWrapper(node)) node = node.expression;
   return node;
 }
 
 // Only value branches can supply the function. In a && b, a function in a
 // would be truthy, so the expression could only return the function in b.
-function branches(node) {
+function branches(node: ts.Node): ts.Node[] | undefined {
   if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse];
   if (!ts.isBinaryExpression(node)) return;
   switch (node.operatorToken.kind) {
@@ -51,26 +65,26 @@ function branches(node) {
 }
 
 // Follow the binding outwards but match outcomes at the function itself.
-function bindingExpression(node) {
+function bindingExpression(node: ts.Node) {
   while (
     isWrapper(node.parent) ||
     branches(node.parent)?.includes(node) ||
     (ts.isCallExpression(node.parent) &&
       node.parent.arguments[0] === node &&
-      ["memo", "forwardRef"].includes(nameOf(node.parent.expression)))
+      ["memo", "forwardRef"].includes(nameOf(node.parent.expression) ?? ""))
   ) {
     node = node.parent;
   }
   return node;
 }
 
-function bindingName(expression) {
+function bindingName(expression: ts.Node) {
   const parent = expression.parent;
   if (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent))
     return nameOf(parent.name);
 }
 
-function functionName(node, expression = bindingExpression(node)) {
+function functionName(node: Candidate, expression = bindingExpression(node)) {
   const own = node.name && nameOf(node.name);
   const binding = bindingName(expression);
   // A hook binding can give a non-hook implementation its React role.
@@ -79,7 +93,7 @@ function functionName(node, expression = bindingExpression(node)) {
   return binding ?? own;
 }
 
-function optsOut(statements) {
+function optsOut(statements: readonly ts.Statement[]) {
   for (const statement of statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;
     if (["use no memo", "use no forget"].includes(statement.expression.text)) return true;
@@ -90,12 +104,12 @@ function optsOut(statements) {
 // The Compiler doesn't log functions it didn't select. Enumerate candidates
 // independently from naming, JSX and hook usage, and references as JSX tags.
 // TypeScript symbol resolution covers imported components, aliases and null-only renders.
-export function targetsIn(program, filename) {
-  const targets = new Map();
+export function targetsIn(program: ts.Program, filename: string) {
+  const targets = new Map<string, Target>();
   const source = program.getSourceFile(filename);
   if (!source) throw new Error(`Compiler inventory could not read: ${filename}`);
 
-  function add(fn, name) {
+  function add(fn: Candidate, name?: string) {
     if (!isFunction(fn) || !fn.body) return;
     const sf = fn.getSourceFile();
     // Compiler outcomes start at async/function, after export/default.
@@ -111,7 +125,7 @@ export function targetsIn(program, filename) {
     const own = functionName(fn);
     targets.set(key, {
       file: resolve(sf.fileName),
-      name: hookName(own) || componentName(own) ? own : (name ?? own ?? "(anonymous)"),
+      name: hookName(own) || componentName(own) ? own! : (name ?? own ?? "(anonymous)"),
       line: start.line + 1,
       column: start.character,
       optOut: optsOut(sf.statements) || (ts.isBlock(fn.body) && optsOut(fn.body.statements)),
@@ -119,14 +133,18 @@ export function targetsIn(program, filename) {
   }
 
   const checker = program.getTypeChecker();
-  function resolveSymbol(node) {
+  function resolveSymbol(node: ts.Node) {
     let symbol = checker.getSymbolAtLocation(node);
     if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
     return symbol;
   }
   // A binding can resolve to several implementations. Visit every possible
   // value, including aliases across modules, but never revisit a symbol in a cycle.
-  function addImplementations(expression, name, seen = new Set()) {
+  function addImplementations(
+    expression: ts.Node,
+    name?: string,
+    seen = new Set<ts.Symbol>(),
+  ): void {
     const node = unwrap(expression);
     if (isFunction(node)) return add(node, name);
     const choices = branches(node);
@@ -136,7 +154,7 @@ export function targetsIn(program, filename) {
     }
     if (
       ts.isCallExpression(node) &&
-      ["memo", "forwardRef"].includes(nameOf(node.expression)) &&
+      ["memo", "forwardRef"].includes(nameOf(node.expression) ?? "") &&
       node.arguments[0]
     )
       return addImplementations(node.arguments[0], name, seen);
@@ -155,7 +173,7 @@ export function targetsIn(program, filename) {
         addImplementations(declaration.expression, name, seen);
     }
   }
-  function visit(node) {
+  function visit(node: ts.Node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       addImplementations(node.tagName, node.tagName.getText(source));
     }
@@ -188,7 +206,7 @@ export function targetsIn(program, filename) {
         (ts.isFunctionDeclaration(node) &&
           node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
       let reactLike = false;
-      function scan(child) {
+      function scan(child: ts.Node) {
         if (ts.isFunctionLike(child)) return;
         if (
           component &&
@@ -203,7 +221,7 @@ export function targetsIn(program, filename) {
           const middleware =
             resolved === "use" &&
             ts.isPropertyAccessExpression(child.expression) &&
-            symbol.declarations?.some((d) =>
+            symbol?.declarations?.some((d) =>
               /[/\\]node_modules[/\\]vite[/\\]/.test(d.getSourceFile().fileName),
             );
           const testAPI = symbol?.declarations?.some((declaration) =>
@@ -231,10 +249,13 @@ export function targetsIn(program, filename) {
   return [...targets.values()];
 }
 
-const configs = new Map();
-function readConfig(path) {
-  if (configs.has(path)) return configs.get(path);
-  const fail = (errors) => {
+export type Config = Pick<ts.ParsedCommandLine, "fileNames" | "options" | "projectReferences"> & {
+  path: string;
+};
+const configs = new Map<string, Config>();
+function readConfig(path: string): Config {
+  if (configs.has(path)) return configs.get(path)!;
+  const fail = (errors: ts.Diagnostic[]) => {
     throw new Error(
       errors.map((e) => ts.flattenDiagnosticMessageText(e.messageText, "\n")).join("\n"),
     );
@@ -250,7 +271,7 @@ function readConfig(path) {
 }
 
 /** The tsconfig that lists the file, or else the closest one above it. */
-export function configFor(project, file) {
+export function configFor(project: Project, file: string): Config | undefined {
   const candidates = project.tsconfig.map(readConfig);
   return (
     candidates.find(({ fileNames }) => fileNames.includes(file)) ??

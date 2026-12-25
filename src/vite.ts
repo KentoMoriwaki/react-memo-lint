@@ -1,9 +1,11 @@
+import type { Plugin, Environment } from "vite";
+
 import { realpathSync } from "node:fs";
 import { relative } from "node:path";
-import { classifyEvent, compileModule, eventDiagnostic } from "./compile.mjs";
-import { createCoverage } from "./coverage.mjs";
-import { analyze } from "./memo-lint/analyze.mjs";
-import { loadProject, sourcePattern } from "./project.mjs";
+import { classifyEvent, compileModule, eventDiagnostic } from "./compile.js";
+import { createCoverage } from "./coverage.js";
+import { analyze } from "./memo-lint/analyze.js";
+import { loadProject, sourcePattern } from "./project.js";
 
 /**
  * Compile with the Compiler that the lint rules checked, and fail on whatever
@@ -14,26 +16,43 @@ export function reactCompiler({
   label = "build",
   root = process.cwd(),
   mixedEntries = false,
-} = {}) {
+}: {
+  /** Shown in the build output. */
+  label?: string;
+  /** Where to look for react-memo.config.json. Defaults to the working directory. */
+  root?: string;
+  /** Allow a build without React, such as a worker built on its own. */
+  mixedEntries?: boolean;
+} = {}): Plugin[] {
   const project = loadProject(root);
   const workspace = realpathSync(project.root);
   // A dev server may transform the same file for client and SSR.
-  const environments = new Map();
-  function state(environment) {
+  type State = {
+    compiled: Map<string, number>;
+    announced: Set<string | undefined>;
+    coverage: ReturnType<typeof createCoverage>;
+  };
+  const environments = new Map<Environment, State>();
+  function state(environment: Environment) {
     if (!environments.has(environment))
       environments.set(environment, {
         compiled: new Map(),
         announced: new Set(),
         coverage: createCoverage(project),
       });
-    return environments.get(environment);
+    return environments.get(environment)!;
   }
   let building = false;
-  function record({ compiled, announced, coverage }, filename, source, result) {
+  function record(
+    { compiled, announced, coverage }: State,
+    filename: string,
+    source: string,
+    result: Awaited<ReturnType<typeof compileModule>>,
+  ) {
     const { events } = result;
     compiled.delete(filename);
     const file = relative(workspace, filename);
-    const diagnostics = new Set();
+    const diagnostics = new Set<string>();
     let success = 0;
     for (const event of events) {
       if (classifyEvent(event) === "success") {

@@ -1,37 +1,59 @@
+import type { SourceMapPayload } from "node:module";
+import type { Binding, NodePath } from "@babel/traverse";
+import type * as t from "@babel/types";
+import type { Compilation, CompilerEvent, Position } from "./compile.js";
+import type { Finding } from "./memo-lint/memo-lint.js";
 import { SourceMap } from "node:module";
 import { parseSync, traverse } from "@babel/core";
-import { hookName } from "./ast.mjs";
+import { hookName } from "./ast.js";
+
+type Fn = NodePath<t.Function>;
+type Success = Extract<CompilerEvent, { kind: "CompileSuccess" }>;
+interface Row {
+  name: string;
+  line: number;
+  kind: "cache" | "hook" | "read";
+  deps: string[];
+  source: string;
+  generated: string;
+}
 
 class InspectionError extends Error {}
 
-export function parse(filename, source) {
+export function parse(filename: string, source: string) {
   return parseSync(source, {
     filename,
     babelrc: false,
     configFile: false,
     parserOpts: {
-      plugins: ["typescript", ...(filename.endsWith(".tsx") ? ["jsx"] : [])],
+      plugins: filename.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
     },
-  });
+  })!;
 }
 
 /** The identifier a function is declared with, or assigned to. */
-export function nameOf(path) {
-  if (path.node.id) return path.node.id;
+export function nameOf(path: Fn) {
+  if ("id" in path.node && path.node.id) return path.node.id;
   const { parent } = path;
-  return parent.type === "VariableDeclarator" ? parent.id : undefined;
+  return parent.type === "VariableDeclarator" && parent.id.type === "Identifier"
+    ? parent.id
+    : undefined;
 }
 
 // Parse the generated code, but locate its nodes in the original source. A
 // node the Compiler made up has no location.
-export function parseCompiled(filename, source, { code, map }) {
+export function parseCompiled(filename: string, source: string, { code, map }: Compilation) {
+  if (code === undefined || !map)
+    throw new InspectionError("変換結果またはソースマップがありません。");
   const ast = parse(filename, code);
-  const sourceMap = new SourceMap(map);
+  // Node accepts maps without file and sourceRoot, though its types require both.
+  const sourceMap = new SourceMap(map as SourceMapPayload);
   const lineStarts = [0];
   for (const match of source.matchAll(/\r\n|\n/g)) lineStarts.push(match.index + match[0].length);
-  function original({ line, column }) {
+  function original({ line, column }: Position) {
     const entry = sourceMap.findEntry(line - 1, column);
     if (
+      !("originalSource" in entry) ||
       entry.originalSource === undefined ||
       entry.generatedLine !== line - 1 ||
       entry.generatedColumn !== column
@@ -43,28 +65,33 @@ export function parseCompiled(filename, source, { code, map }) {
       index: lineStarts[entry.originalLine] + entry.originalColumn,
     };
   }
-  function locate(path) {
+  function locate(path: NodePath) {
     const { node } = path;
     // The source map has the name of a JSX tag, not its "<".
     if (node.type === "JSXOpeningElement") {
-      const name = original(node.name.loc.start);
+      const name = original(node.name.loc!.start);
       return name && { ...name, column: name.column - 1, index: name.index - 1 };
     }
-    const start = original(node.loc.start);
+    const start = original(node.loc!.start);
     if (start) return start;
     // { error } becomes { error: error_0 } when the name is taken.
-    if (path.key === "value" && path.parentPath.isObjectProperty())
-      return path.parent.key.loc?.start;
-    if (path.key !== "id" || !path.parentPath.isVariableDeclarator()) return;
+    if (path.key === "value" && path.parentPath?.isObjectProperty())
+      return path.parentPath.node.key.loc?.start;
+    if (path.key !== "id" || !path.parentPath?.isVariableDeclarator()) return;
     // A parameter with a default becomes a declaration of its own, and the
     // source map has the parameter's position on the declaration.
     const declaration = path.parentPath.parent.loc?.start;
-    if (declaration && source.startsWith(node.name, declaration.index)) return declaration;
+    if (
+      declaration &&
+      node.type === "Identifier" &&
+      source.startsWith(node.name, declaration.index)
+    )
+      return declaration;
   }
   traverse(ast, {
     enter(path) {
       const start = path.node.loc && locate(path);
-      path.node.loc = start && { start, end: start };
+      path.node.loc = start && { ...path.node.loc!, start, end: start };
     },
   });
   return ast;
@@ -72,7 +99,7 @@ export function parseCompiled(filename, source, { code, map }) {
 
 // Match the cache tests emitted by the pinned Compiler. Only generated tests
 // against this function's cache count. A user-written if is not a cache guard.
-function cacheTest(test, cache) {
+function cacheTest(test: NodePath, cache: string): NodePath[] | undefined {
   if (test.isLogicalExpression({ operator: "||" })) {
     const a = cacheTest(test.get("left"), cache),
       b = cacheTest(test.get("right"), cache);
@@ -80,25 +107,36 @@ function cacheTest(test, cache) {
   }
   if (!test.isBinaryExpression()) return;
   const left = test.node.left;
-  if (left.type !== "MemberExpression" || !left.computed || left.object.name !== cache) return;
+  if (
+    left.type !== "MemberExpression" ||
+    !left.computed ||
+    left.object.type !== "Identifier" ||
+    left.object.name !== cache
+  )
+    return;
   if (test.node.operator === "!==") return [test.get("right")];
   if (
     test.node.operator === "===" &&
-    test.node.right.arguments?.[0]?.value === "react.memo_cache_sentinel"
+    test.node.right.type === "CallExpression" &&
+    test.node.right.arguments[0]?.type === "StringLiteral" &&
+    test.node.right.arguments[0].value === "react.memo_cache_sentinel"
   )
     return [];
 }
 
 // A generated temporary often feeds a named declaration just outside the
 // guard. Match by Babel binding identity, since sibling blocks can reuse t1.
-function cacheBlocks(compiled, success) {
-  const guards = new Map(),
-    producers = new Map();
-  const cache = compiled.node.body.body?.[0]?.declarations?.[0]?.id.name;
-  function assignmentTarget(stmt) {
+function cacheBlocks(compiled: Fn, success: Success) {
+  const guards = new Map<NodePath, NodePath[]>(),
+    producers = new Map<Binding, { guard: NodePath; statement: NodePath }>();
+  const first =
+    compiled.node.body.type === "BlockStatement" ? compiled.node.body.body[0] : undefined;
+  const id = first?.type === "VariableDeclaration" ? first.declarations[0]?.id : undefined;
+  const cache = id?.type === "Identifier" ? id.name : undefined;
+  function assignmentTarget(stmt: NodePath) {
     if (!stmt.isExpressionStatement()) return;
     const expr = stmt.get("expression");
-    if (expr.isAssignmentExpression() && expr.get("left").isIdentifier())
+    if (expr.isAssignmentExpression() && expr.node.left.type === "Identifier")
       return expr.scope.getBinding(expr.node.left.name);
   }
   compiled.traverse({
@@ -110,13 +148,17 @@ function cacheBlocks(compiled, success) {
       const tests = cacheTest(path.get("test"), cache);
       if (!tests) return;
       guards.set(path, tests);
-      for (const stmt of path.get("consequent.body")) {
+      const consequent = path.get("consequent"),
+        alternate = path.get("alternate");
+      if (!consequent.isBlockStatement() || !alternate.isBlockStatement())
+        throw new InspectionError("キャッシュ条件の形式を確認してください。");
+      for (const stmt of consequent.get("body")) {
         const binding = assignmentTarget(stmt);
         if (binding) producers.set(binding, { guard: path, statement: stmt });
       }
       // Branches may assign a result in several places. The cache hit
       // still restores that binding from a single slot.
-      for (const stmt of path.get("alternate.body")) {
+      for (const stmt of alternate.get("body")) {
         const binding = assignmentTarget(stmt);
         if (binding && !producers.has(binding))
           producers.set(binding, {
@@ -127,12 +169,13 @@ function cacheBlocks(compiled, success) {
     },
   });
   // Every slot the Compiler allocated must belong to a guard found above.
-  const slots = new Set();
+  const slots = new Set<number>();
   compiled.traverse({
     MemberExpression(path) {
       const { object, property, computed } = path.node;
       if (
         computed &&
+        object.type === "Identifier" &&
         object.name === cache &&
         property.type === "NumericLiteral" &&
         path.findParent((parent) => guards.has(parent))
@@ -150,15 +193,19 @@ function cacheBlocks(compiled, success) {
   return { guards, producers };
 }
 
-function readNames(expression, fn, resolve = (ref) => [ref.toString()]) {
-  const names = new Set();
-  function add(p) {
+function readNames(
+  expression: NodePath<t.Node | null | undefined>,
+  fn: Fn,
+  resolve: (ref: NodePath) => string[] = (ref) => [ref.toString()],
+) {
+  const names = new Set<string>();
+  function add(p: NodePath<t.Identifier | t.JSXIdentifier>) {
     if (p.scope.getBinding(p.node.name)?.scope.getFunctionParent() !== fn.scope) return;
-    let ref = p;
+    let ref: NodePath = p;
     while (
-      (ref.parentPath.isMemberExpression() || ref.parentPath.isOptionalMemberExpression()) &&
+      (ref.parentPath?.isMemberExpression() || ref.parentPath?.isOptionalMemberExpression()) &&
       ref.key === "object" &&
-      !ref.parent.computed
+      !ref.parentPath.node.computed
     )
       ref = ref.parentPath;
     for (const name of resolve(ref)) names.add(name);
@@ -168,46 +215,48 @@ function readNames(expression, fn, resolve = (ref) => [ref.toString()]) {
   return [...names];
 }
 
-export function inspect(fn, compiled, success) {
+export function inspect(fn: Fn, compiled: Fn, success: Success) {
   const { guards, producers } = cacheBlocks(compiled, success);
-  const original = new Map(),
-    returns = new Map(),
-    tags = new Map();
+  const original = new Map<number, { name: string; path: NodePath }>(),
+    returns = new Map<number, NodePath>(),
+    tags = new Map<number, NodePath<t.JSXOpeningElement>>();
   const names = new Map(
-    Object.values(fn.scope.bindings).map((b) => [b.identifier.start, b.identifier.name]),
+    Object.values(fn.scope.bindings).map((b) => [b.identifier.start!, b.identifier.name]),
   );
-  if (!fn.get("body").isBlockStatement()) returns.set(fn.node.body.start, fn.get("body"));
+  if (!fn.get("body").isBlockStatement()) returns.set(fn.node.body.start!, fn.get("body"));
   fn.traverse({
     Function(p) {
       p.skip();
     },
     VariableDeclarator(p) {
       for (const id of Object.values(p.getBindingIdentifiers())) {
-        names.set(id.start, id.name);
-        original.set(id.start, { name: id.name, path: p });
+        names.set(id.start!, id.name);
+        original.set(id.start!, { name: id.name, path: p });
       }
     },
     ReturnStatement(p) {
-      returns.set(p.node.start, p);
+      returns.set(p.node.start!, p);
     },
   });
   fn.traverse({
     JSXOpeningElement(p) {
-      tags.set(p.node.start, p);
+      tags.set(p.node.start!, p);
     },
   });
-  function originalName(binding) {
-    return names.get(binding?.identifier.loc?.start.index);
+  function originalName(binding?: Binding) {
+    const loc = binding?.identifier.loc;
+    return loc ? names.get(loc.start.index) : undefined;
   }
   // Expand generated dependency temporaries through their own cache tests.
   // Never interpret an identifier such as a user-defined "t1" by spelling.
-  function dependencies(test, seen = new Set()) {
+  function dependencies(test: NodePath, seen = new Set<Binding>()): string[] {
     let root = test;
     while (root.isMemberExpression() || root.isOptionalMemberExpression())
-      root = root.get("object");
-    const binding = root.isIdentifier() && root.scope.getBinding(root.node.name);
-    const producer = producers.get(binding);
+      root = root.get("object") as NodePath;
+    if (!root.isIdentifier()) return [test.toString()];
+    const binding = root.scope.getBinding(root.node.name);
     if (!binding || seen.has(binding)) return [test.toString()];
+    const producer = producers.get(binding);
     const name = originalName(binding);
     if (name) return [name + test.toString().slice(root.node.name.length)];
     const next = new Set([...seen, binding]);
@@ -216,10 +265,17 @@ export function inspect(fn, compiled, success) {
         return readNames(binding.path.get("init"), compiled, (ref) => dependencies(ref, next));
       return [test.toString()];
     }
-    return guards.get(producer.guard).flatMap((dep) => dependencies(dep, next));
+    return guards.get(producer.guard)!.flatMap((dep) => dependencies(dep, next));
   }
-  const rows = [];
-  function add(name, location, originalPath, path, alias, site = path) {
+  const rows: Row[] = [];
+  function add(
+    name: string,
+    location: t.SourceLocation,
+    originalPath: NodePath,
+    path: NodePath,
+    alias?: NodePath | null,
+    site = path,
+  ) {
     const source = originalPath?.isVariableDeclarator()
       ? originalPath.parentPath.toString()
       : originalPath?.toString();
@@ -229,7 +285,7 @@ export function inspect(fn, compiled, success) {
         ? originalPath.get("argument")
         : originalPath;
     const guard = site.findParent((p) => guards.has(p));
-    const tests = guards.get(guard);
+    const tests = guard && guards.get(guard);
     const hook =
       input?.isCallExpression() && hookName(input.get("callee").toString().split(".").at(-1));
     const deps = tests
@@ -239,7 +295,7 @@ export function inspect(fn, compiled, success) {
         : [];
     const kind = guard ? "cache" : hook ? "hook" : "read";
     const generated = [
-      guard && "if (" + guard.get("test").toString() + ")",
+      guard?.isIfStatement() && "if (" + guard.get("test").toString() + ")",
       path.toString(),
       alias?.toString(),
     ]
@@ -254,9 +310,16 @@ export function inspect(fn, compiled, success) {
       generated,
     });
   }
-  function definition(name, loc, source, statement, value, binding) {
+  function definition(
+    name: string,
+    loc: t.SourceLocation,
+    source: NodePath,
+    statement: NodePath,
+    value: NodePath<t.Node | null | undefined> | null | undefined,
+    binding?: Binding,
+  ) {
     const from = value?.isIdentifier() ? value.scope.getBinding(value.node.name) : binding;
-    const producer = producers.get(from);
+    const producer = from && producers.get(from);
     if (producer && (!value || !originalName(from)))
       add(name, loc, source, producer.statement, value && statement);
     else if (value) add(name, loc, source, statement);
@@ -267,7 +330,8 @@ export function inspect(fn, compiled, success) {
     },
     VariableDeclarator(p) {
       for (const id of Object.values(p.getBindingIdentifiers())) {
-        const info = original.get(id.loc?.start.index);
+        if (!id.loc) continue;
+        const info = original.get(id.loc.start.index);
         if (!info) continue;
         definition(
           info.name,
@@ -282,22 +346,24 @@ export function inspect(fn, compiled, success) {
     ReturnStatement(p) {
       if (!p.node.argument) return;
       const originalReturn =
-        returns.get(p.node.loc?.start.index) ?? returns.get(p.node.argument.loc?.start.index);
+        (p.node.loc && returns.get(p.node.loc.start.index)) ??
+        (p.node.argument.loc && returns.get(p.node.argument.loc.start.index));
       // Compiler can synthesize a return for its early-return sentinel.
-      if (originalReturn)
+      if (originalReturn?.node.loc)
         definition("return", originalReturn.node.loc, originalReturn, p, p.get("argument"));
     },
   });
   // Report the site that builds JSX, without claiming the child renders.
-  function addJSX(path, site = path) {
-    const tag = tags.get(path.node.loc?.start.index);
-    if (!tag || !site.findParent((parent) => guards.has(parent))) return;
+  function addJSX(path: NodePath<t.JSXOpeningElement>, site: NodePath = path) {
+    if (!path.node.loc) return;
+    const tag = tags.get(path.node.loc.start.index);
+    if (!tag?.node.loc || !site.findParent((parent) => guards.has(parent))) return;
     const name = tag.get("name").toString();
     if (/^[A-Z]/.test(name)) add("<" + name + ">", tag.node.loc, tag, path, undefined, site);
   }
   // The Compiler moves a closure to a module function that takes the captured
   // values and returns it. Its JSX depends on the call that passes them.
-  function outlined(call, site, seen) {
+  function outlined(call: NodePath<t.CallExpression>, site: NodePath, seen: Set<Binding>) {
     const { callee } = call.node;
     const binding = callee.type === "Identifier" ? call.scope.getBinding(callee.name) : undefined;
     if (!binding?.path.isFunctionDeclaration() || binding.identifier.loc || seen.has(binding))
@@ -315,13 +381,13 @@ export function inspect(fn, compiled, success) {
   return rows.sort((a, b) => a.line - b.line);
 }
 
-function rootName(name) {
+function rootName(name: string) {
   return name.split(/[?.\[]/, 1)[0];
 }
 
 // An edge only says a test can invalidate or an input is read. Even when a
 // producer runs again, the value it returns may still compare equal.
-export function impact(rows, change) {
+export function impact(rows: Row[], change: string) {
   const reached = new Set([change]);
   const edges = [];
   for (const input of reached) {
@@ -342,8 +408,14 @@ export function impact(rows, change) {
 
 // Explain only the affected bindings. A missing source-map match or an
 // ambiguous binding must never hide the original Compiler finding.
-export function explainDropped(filename, text, ast, result, findings) {
-  const compiled = new Map();
+export function explainDropped(
+  filename: string,
+  text: string,
+  ast: t.File,
+  result: Compilation,
+  findings: Finding[],
+) {
+  const compiled = new Map<number, Fn>();
   traverse(parseCompiled(filename, text, result), {
     Function(path) {
       const name = nameOf(path);
@@ -354,17 +426,21 @@ export function explainDropped(filename, text, ast, result, findings) {
   traverse(ast, {
     Function(fn) {
       const name = nameOf(fn);
-      const generated = compiled.get(name?.start);
+      if (name?.start == null) return;
+      const generated = compiled.get(name.start);
       if (!generated || nameOf(generated)?.name !== name.name) return;
+      const loc = fn.node.loc;
+      if (!loc) return;
       const affected = findings.filter(
         (f) =>
           f.function === name.name &&
-          f.loc?.line >= fn.node.loc.start.line &&
-          f.loc.line <= fn.node.loc.end.line,
+          f.loc &&
+          f.loc.line >= loc.start.line &&
+          f.loc.line <= loc.end.line,
       );
       if (!affected.length) return;
       const success = result.events.find(
-        (event) =>
+        (event): event is Success =>
           event.kind === "CompileSuccess" &&
           (event.fnLoc.start.index === fn.node.start ||
             event.fnLoc.start.index === fn.node.body.start),
@@ -378,8 +454,8 @@ export function explainDropped(filename, text, ast, result, findings) {
         return;
       }
       for (const finding of affected) {
-        const { value, unit } = finding.facts;
-        const binding = value?.name ?? unit.values[0];
+        const { value, unit } = finding.facts ?? {};
+        const binding = value?.name ?? unit?.values[0];
         if (!binding) continue;
         const matches = rows.filter((row) => row.name === binding);
         if (matches.length !== 1) continue;
