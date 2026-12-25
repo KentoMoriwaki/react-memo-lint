@@ -1,9 +1,10 @@
 import { SourceMap } from "node:module";
 import { parseSync, traverse } from "@babel/core";
 import { hookName } from "./ast.mjs";
-import { compileSource, eventDiagnostic } from "./compile.mjs";
 
-function parse(filename, source) {
+class InspectionError extends Error {}
+
+export function parse(filename, source) {
   return parseSync(source, {
     filename,
     babelrc: false,
@@ -15,30 +16,15 @@ function parse(filename, source) {
 }
 
 /** The identifier a function is declared with, or assigned to. */
-function nameOf(path) {
+export function nameOf(path) {
   if (path.node.id) return path.node.id;
   const { parent } = path;
   return parent.type === "VariableDeclarator" ? parent.id : undefined;
 }
 
-export function functionsIn(filename, source, name) {
-  const ast = parse(filename, source);
-  const matches = [];
-  traverse(ast, {
-    Function(path) {
-      if (nameOf(path)?.name === name) matches.push(path);
-    },
-  });
-  return matches;
-}
-
-function at(loc, fn) {
-  return loc?.start.index === fn.node.start || loc?.start.index === fn.node.body.start;
-}
-
 // Parse the generated code, but locate its nodes in the original source. A
 // node the Compiler made up has no location.
-function parseCompiled(filename, source, { code, map }) {
+export function parseCompiled(filename, source, { code, map }) {
   const ast = parse(filename, code);
   const sourceMap = new SourceMap(map);
   const lineStarts = [0];
@@ -82,42 +68,6 @@ function parseCompiled(filename, source, { code, map }) {
     },
   });
   return ast;
-}
-
-export function compileTarget(filename, source, fn, printIR = false) {
-  const result = compileSource(filename, source, {
-    sourcemap: true,
-    memoIr: printIR,
-  });
-  const matching = result.events.filter((e) => at(e.fnLoc, fn));
-  const success = matching.find((e) => e.kind === "CompileSuccess");
-  if (!success) {
-    const failure = result.events.find((e) => e.kind === "TransformError") ?? matching[0];
-    const reason = failure ? eventDiagnostic(filename, failure) : null;
-    throw new Error(
-      filename +
-        ":" +
-        fn.node.loc.start.line +
-        " " +
-        (reason ? reason.kind + " " + (reason.reason ?? "") : "Compiler 未選択"),
-    );
-  }
-  const name = nameOf(fn);
-  let compiled;
-  traverse(parseCompiled(filename, source, result), {
-    Function(path) {
-      const candidate = nameOf(path);
-      if (candidate?.name === name.name && candidate.loc?.start.index === name.start)
-        compiled = path;
-      path.skip();
-    },
-  });
-  if (!compiled) throw new Error("生成された関数を元の位置に対応付けられませんでした");
-  return {
-    compiled,
-    success,
-    ir: printIR ? JSON.stringify(success.memoIr, null, 2) : undefined,
-  };
 }
 
 // Match the cache tests emitted by the pinned Compiler. Only generated tests
@@ -191,7 +141,7 @@ function cacheBlocks(compiled, success) {
     },
   });
   if (slots.size !== success.memoSlots)
-    throw new Error(
+    throw new InspectionError(
       "キャッシュ条件の形式を確認してください。検出 " +
         slots.size +
         " / Compiler " +
@@ -380,7 +330,7 @@ export function impact(rows, change) {
       !input.startsWith("<") &&
       input !== "return"
     )
-      throw new Error("同名の変数を区別できません: " + input);
+      throw new InspectionError("同名の変数を区別できません: " + input);
     for (const row of rows) {
       if (!row.deps.some((d) => d === input || rootName(d) === input)) continue;
       edges.push({ from: input, to: row.name, kind: row.kind, line: row.line });
@@ -390,15 +340,67 @@ export function impact(rows, change) {
   return edges;
 }
 
-export function differences(before, after) {
-  const names = new Set([...before, ...after].map((r) => r.name));
-  const changes = [];
-  for (const name of names) {
-    const state = (rows) =>
-      rows.filter((row) => row.name === name).map(({ kind, deps }) => ({ kind, deps }));
-    const a = state(before),
-      b = state(after);
-    if (JSON.stringify(a) !== JSON.stringify(b)) changes.push({ name, before: a, after: b });
-  }
-  return changes;
+// Explain only the affected bindings. A missing source-map match or an
+// ambiguous binding must never hide the original Compiler finding.
+export function explainDropped(filename, text, ast, result, findings) {
+  const compiled = new Map();
+  traverse(parseCompiled(filename, text, result), {
+    Function(path) {
+      const name = nameOf(path);
+      if (name?.loc) compiled.set(name.loc.start.index, path);
+      path.skip();
+    },
+  });
+  traverse(ast, {
+    Function(fn) {
+      const name = nameOf(fn);
+      const generated = compiled.get(name?.start);
+      if (!generated || nameOf(generated)?.name !== name.name) return;
+      const affected = findings.filter(
+        (f) =>
+          f.function === name.name &&
+          f.loc?.line >= fn.node.loc.start.line &&
+          f.loc.line <= fn.node.loc.end.line,
+      );
+      if (!affected.length) return;
+      const success = result.events.find(
+        (event) =>
+          event.kind === "CompileSuccess" &&
+          (event.fnLoc.start.index === fn.node.start ||
+            event.fnLoc.start.index === fn.node.body.start),
+      );
+      if (!success) return;
+      let rows;
+      try {
+        rows = inspect(fn, generated, success);
+      } catch (error) {
+        if (!(error instanceof InspectionError)) throw error;
+        return;
+      }
+      for (const finding of affected) {
+        const { value, unit } = finding.facts;
+        const binding = value?.name ?? unit.values[0];
+        if (!binding) continue;
+        const matches = rows.filter((row) => row.name === binding);
+        if (matches.length !== 1) continue;
+        const [row] = matches;
+        const details = [];
+        if (row.deps.length) {
+          const label = row.kind === "cache" ? "キャッシュの比較条件" : "入力";
+          details.push(`\`${binding}\` の${label}は ${row.deps.join("、")} です。`);
+        }
+        try {
+          const edges = impact(rows, binding);
+          const uses = edges.slice(0, 4).map(({ from, to, line }) => `${from} → ${to}（L${line}）`);
+          if (uses.length)
+            details.push(
+              `再計算の候補は ${uses.join("、")}${edges.length > 4 ? " ほか" : ""} です。`,
+            );
+        } catch (error) {
+          if (!(error instanceof InspectionError)) throw error;
+        }
+        if (details.length) finding.message += "\n" + details.join("\n");
+      }
+    },
+  });
 }

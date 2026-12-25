@@ -132,7 +132,7 @@ export async function compileModule(filename, source) {
   const result = await transform(
     filename,
     source,
-    transformOptions(compilerOptions, { sourcemap: true }),
+    transformOptions(compilerOptions, { sourcemap: true, memoIr: true }),
   );
   return {
     events: compilerEvents(source, result),
@@ -183,15 +183,19 @@ export function eventDiagnostic(file, event) {
     reason: event.reason ?? event.detail?.reason ?? event.data ?? event.kind,
   };
 }
+
+// An arrow's body may itself be a function. Only the function start identifies
+// the candidate that produced an outcome, including a bailout or an opt-out.
 export function unselectedTargets(targets, results) {
-  return targets.filter((target) => {
-    return !results.get(target.file)?.some((event) => {
-      const start = event.fnLoc?.start;
-      if (!start) return false;
-      return (
-        (target.line === start.line && target.column === start.column) ||
-        (target.bodyLine === start.line && target.bodyColumn === start.column)
-      );
-    });
+  const selected = new Map();
+  return targets.filter(({ file, line, column }) => {
+    if (!selected.has(file)) {
+      const starts = new Set();
+      for (const { fnLoc } of results.get(file) ?? []) {
+        if (fnLoc?.start) starts.add(`${fnLoc.start.line}:${fnLoc.start.column}`);
+      }
+      selected.set(file, starts);
+    }
+    return !selected.get(file).has(`${line}:${column}`);
   });
 }

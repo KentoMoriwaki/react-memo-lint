@@ -8,7 +8,8 @@ import babel from "@babel/core";
 import { compileSource } from "../src/compile.mjs";
 import memoLint from "../src/memo-lint/memo-lint.cjs";
 import { replay } from "../src/memo-lint/replay.mjs";
-import { memoRules } from "../src/memo-lint/rules.mjs";
+import { memoRules, selectionFindings } from "../src/memo-lint/rules.mjs";
+import { loadProgram } from "../src/types.mjs";
 import { oxlint } from "./oxlint.mjs";
 
 const contracts = {
@@ -40,63 +41,64 @@ const contracts = {
 // 関数 → 期待する報告（rule/kind）。ここにない関数は、報告 0 件でなければならない
 const expected = {
   "hook-order.tsx": {
-    useCanvasBefore: ["dropped-memo/unfrozen-across-hooks"],
-    useCreatingBefore: ["dropped-memo/unfrozen-across-hooks"],
-    useToolbarBefore: ["dropped-memo/unfrozen-across-hooks"],
-    SpaceBefore: ["dropped-memo/hoisted-hook-value"],
-    useSelectionBefore: ["dropped-memo/unfrozen-hook-input"],
-    ExplorerBefore: ["dropped-memo/ref-across-hooks"],
-    SearchBefore: ["dropped-memo/use-in-expression"],
-    MaterialBefore: ["dropped-memo/unfrozen-hook-input"],
-    MenuButtonBefore: ["dropped-memo/rest-param-across-hooks"],
-    SpaceTwoBefore: ["dropped-memo/hoisted-hook-value", "dropped-memo/hoisted-hook-value"],
-    HoistedFnBefore: ["dropped-memo/hoisted-declaration"],
-    TreeFocusBefore: ["dropped-memo/ref-across-hooks"],
-    SidePanelBefore: ["dropped-memo/unfrozen-across-hooks", "dropped-memo/unfrozen-across-hooks"],
+    useCanvasBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    useCreatingBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    useToolbarBefore: ["no-dropped-memoization/unfrozen-across-hooks"],
+    SpaceBefore: ["no-dropped-memoization/hoisted-hook-value"],
+    useSelectionBefore: ["no-dropped-memoization/unfrozen-hook-input"],
+    ExplorerBefore: ["no-dropped-memoization/ref-across-hooks"],
+    SearchBefore: ["no-dropped-memoization/use-in-expression"],
+    MaterialBefore: ["no-dropped-memoization/unfrozen-hook-input"],
+    MenuButtonBefore: ["no-dropped-memoization/rest-param-across-hooks"],
+    SpaceTwoBefore: [
+      "no-dropped-memoization/hoisted-hook-value",
+      "no-dropped-memoization/hoisted-hook-value",
+    ],
+    HoistedFnBefore: ["no-dropped-memoization/hoisted-declaration"],
+    TreeFocusBefore: ["no-dropped-memoization/ref-across-hooks"],
+    SidePanelBefore: [
+      "no-dropped-memoization/unfrozen-across-hooks",
+      "no-dropped-memoization/unfrozen-across-hooks",
+    ],
   },
   "compile.tsx": {
-    useVisibleBefore: ["compile/hook-not-compiled"],
-    useCountBefore: ["compile/opted-out"],
-    ListBefore: ["compile/frozen-value-mutated"],
-    useNoForgetBefore: ["compile/opted-out"],
-    HoistedRefBefore: ["compile/used-before-declaration"],
+    useVisibleBefore: ["require-compilation/hook-not-compiled"],
+    ListBefore: ["no-bailout/frozen-value-mutated"],
+    HoistedRefBefore: ["no-bailout/used-before-declaration"],
   },
   "selection.tsx": {
-    Waiting: ["compile/not-selected"],
-    Loading: ["compile/not-selected"],
-    ObservedInner: ["compile/not-selected"],
-    "(anonymous)": ["compile/not-selected"],
-    "panes.waiting": ["compile/not-selected"],
+    Waiting: ["require-compilation/not-selected"],
+    Loading: ["require-compilation/not-selected"],
+    ObservedInner: ["require-compilation/not-selected"],
+    "(anonymous)": ["require-compilation/not-selected"],
+    Empty: ["require-compilation/not-selected"],
+    "panes.waiting": ["require-compilation/not-selected"],
   },
   "selection-after.tsx": {},
   "manual-memo.tsx": {
-    ExtraBefore: ["compile/memo-extra-dependency"],
-    MissingBefore: ["compile/memo-missing-dependency"],
-    LifetimeBefore: ["manual-memo/lifetime-memo", "manual-memo/lifetime-memo"],
-    LifetimeStatementsBefore: ["manual-memo/lifetime-memo"],
-    ItemView: ["manual-memo/custom-compare"],
+    ExtraBefore: ["no-bailout/memo-extra-dependency"],
+    MissingBefore: ["no-bailout/memo-missing-dependency"],
   },
-  "compile-optout.tsx": {
-    "(file)": ["compile/opted-out"],
-  },
+  "compile-optout.tsx": {},
   "hook-result.tsx": {
-    LaneBefore: ["unstable-hook-result/used-whole"],
-    StateBefore: ["unstable-hook-result/used-whole"],
-    ParamsBefore: ["unstable-hook-result/used-whole"],
-    RenderBefore: ["unstable-hook-result/used-as-input"],
-    NoContractCase: ["no-contract/library-hook"],
-    LaneMethodBefore: ["unstable-hook-result/whole-dependency"],
-    ToastCase: ["no-contract/library-hook"],
+    LaneBefore: ["require-hook-destructuring/destructure-result"],
+    StateBefore: ["require-hook-destructuring/destructure-result"],
+    ParamsBefore: ["require-hook-destructuring/destructure-result"],
+    RenderBefore: ["no-unstable-hook-input/used-as-input"],
+    NoContractCase: ["require-hook-contract/library-hook"],
+    LaneMemberBefore: ["require-hook-destructuring/destructure-result"],
+    LaneMethodBefore: ["require-hook-destructuring/destructure-result"],
+    ToastCase: ["require-hook-contract/library-hook"],
   },
   "limits.tsx": {
-    L01Table: ["compile/incompatible-library"],
-    L02Virtual: ["compile/incompatible-library"],
-    L03FormWatch: ["compile/incompatible-library"],
-    L17PassRefToFn: ["compile/ref-passed-to-function"],
-    L44bChildWritesRefPropNoSuffix: ["compile/unrecognized-ref"],
-    L08Getter: ["compile/unsupported-syntax"],
-    L11LocalClass: ["compile/unsupported-syntax"],
-    L15UseInLoop: ["dropped-memo/use-in-loop"],
+    L01Table: ["no-bailout/incompatible-library"],
+    L02Virtual: ["no-bailout/incompatible-library"],
+    L03FormWatch: ["no-bailout/incompatible-library"],
+    L17PassRefToFn: ["no-bailout/ref-passed-to-function"],
+    L44bChildWritesRefPropNoSuffix: ["no-bailout/unrecognized-ref"],
+    L08Getter: ["no-bailout/unsupported-syntax"],
+    L11LocalClass: ["no-bailout/unsupported-syntax"],
+    L15UseInLoop: ["no-dropped-memoization/use-in-loop"],
   },
   "limits-after.tsx": {},
 };
@@ -107,40 +109,59 @@ const sources = Object.fromEntries(
     readFileSync(new URL(`fixtures/${name}.txt`, import.meta.url), "utf8"),
   ]),
 );
+const optOuts = {
+  "compile.tsx": ["useCountBefore", "useNoForgetBefore"],
+  "compile-optout.tsx": ["OptOutFile"],
+};
 const compiled = new Map();
-function lint(manualMemo) {
-  const linter = memoLint.createMemoLint({ babel, contracts, manualMemo });
+function lint() {
+  const linter = memoLint.createMemoLint({ babel, contracts });
+  const files = Object.keys(sources).map((name) => `/${name}`);
+  const program = loadProgram(
+    { fileNames: files, options: { noLib: true, types: [] } },
+    files[0],
+    undefined,
+    (file) => sources[basename(file)],
+  );
+  const selection = [];
   for (const [name, source] of Object.entries(sources)) {
     const { events } = compileSource(`/${name}`, source, { memoIr: true });
     replay(`/${name}`, events, linter.logger);
+    selection.push(...selectionFindings(program, `/${name}`, events));
+    assert.deepEqual(
+      events.filter((e) => e.kind === "CompileSkip").map((e) => e.fnName),
+      optOuts[name] ?? [],
+    );
     compiled.set(
       name,
       new Set(events.filter((e) => e.kind === "CompileSuccess").map((e) => e.fnName)),
     );
   }
-  return linter.result({
-    files: Object.keys(sources).map((name) => `/${name}`),
-    astFor: (file) =>
-      babel.parseSync(sources[basename(file)], {
-        filename: file,
-        babelrc: false,
-        configFile: false,
-        parserOpts: { plugins: ["typescript", "jsx"] },
-      }),
-  }).findings;
+  return linter
+    .result({
+      files,
+      astFor: (file) =>
+        babel.parseSync(sources[basename(file)], {
+          filename: file,
+          babelrc: false,
+          configFile: false,
+          parserOpts: { plugins: ["typescript", "jsx"] },
+        }),
+    })
+    .findings.concat(selection);
 }
-const findings = lint(true);
+const findings = lint();
 
 for (const [name, functions] of Object.entries(expected)) {
-  test(`${name}: every function is reported as expected or compiles cleanly`, () => {
+  test(`${name}: every function is reported as expected, opts out or compiles cleanly`, () => {
     const actual = {};
     for (const f of findings.filter((f) => basename(f.file) === name))
       (actual[f.function ?? "(anonymous)"] ??= []).push(`${f.rule}/${f.kind}`);
     for (const kinds of [...Object.values(actual), ...Object.values(functions)]) kinds.sort();
     assert.deepEqual(actual, functions);
-    if (functions["(file)"]) return;
     for (const [, fn] of sources[name].matchAll(/^(?:export )?function ((?:use|[A-Z])\w*)\(/gm))
-      if (!functions[fn]) assert.ok(compiled.get(name).has(fn), `${fn} was not compiled`);
+      if (!functions[fn] && !optOuts[name]?.includes(fn))
+        assert.ok(compiled.get(name).has(fn), `${fn} was not compiled`);
   });
 }
 
@@ -151,15 +172,50 @@ test("findings use listed kinds and say what was found, not how to fix it", () =
   }
 });
 
-test("the manual-memo checks run only when asked for", () => {
-  assert.ok(findings.some((f) => f.rule === "manual-memo"));
-  assert.ok(!lint(false).some((f) => f.rule === "manual-memo"));
+test("one switch controls both the manual memo ban and migration advice", () => {
+  const reports = oxlint(
+    { "manual.tsx": sources["manual-memo.tsx"] },
+    {},
+    { "react-memo/no-manual-memoization": "off", "react-memo/memo-dependencies": "error" },
+  );
+  assert.ok(!reports.some((r) => r.rule === "no-manual-memoization"));
+  assert.ok(reports.some((r) => r.rule === "memo-dependencies"));
 });
 
-test("every kind has instructions", () => {
+test("the guide covers every public memo rule and its causes", () => {
   const docs = readFileSync(new URL("../docs/memo-lint.md", import.meta.url), "utf8");
-  for (const [rule, kinds] of Object.entries(memoLint.RULES))
-    for (const kind of kinds) assert.match(docs, new RegExp(`^### ${rule}/${kind}$`, "m"));
+  for (const [rule, kinds] of Object.entries(memoLint.RULES)) {
+    const section = docs.split(`\n## ${rule}\n`)[1]?.split("\n## ")[0];
+    assert.ok(section, rule);
+    for (const kind of kinds) assert.ok(section.includes(`id="${kind}"`), kind);
+  }
+});
+
+test("a bailout still reports the Compiler reason without a matching AST function or diagnostic", () => {
+  const lint = memoLint.createMemoLint({ babel });
+  const file = "/helper.tsx";
+  const start = { line: 1, column: 18 };
+  replay(
+    file,
+    [
+      {
+        kind: "PipelineError",
+        fnLoc: { start },
+        fnName: "helper",
+        data: "Unknown Compiler limitation",
+      },
+    ],
+    lint.logger,
+  );
+  const { findings } = lint.result({
+    files: [file],
+    astFor: () => babel.parseSync("function helper() {}", { babelrc: false, configFile: false }),
+  });
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].rule, "no-bailout");
+  assert.equal(findings[0].kind, "compiler-error");
+  assert.deepEqual(findings[0].loc, start);
+  assert.match(findings[0].message, /helper.*Unknown Compiler limitation/);
 });
 
 test("a compiled function without its snapshot is an error, not a clean result", () => {
@@ -175,21 +231,270 @@ test("a compiled function without its snapshot is an error, not a clean result",
 
 test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
+  const reports = oxlint(sources, { contracts });
+  const first = reports.find(
+    (m) => m.file === "hook-order.tsx" && m.rule === "no-dropped-memoization" && m.line === 12,
+  );
+  assert.match(first.message, /`files` の入力は cards、entries/);
+  assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
+  assert.match(first.message, /hook の後に移してください/);
   assert.deepEqual(
-    oxlint(sources, { contracts })
+    reports
+      .filter((m) => m.rule === "no-compiler-opt-out")
+      .map((m) => [m.file, m.line])
+      .sort(order),
+    [
+      ["compile-optout.tsx", 1],
+      ["compile.tsx", 17],
+      ["compile.tsx", 40],
+    ],
+  );
+  const manual = reports.filter((m) => m.rule === "no-manual-memoization");
+  assert.deepEqual(
+    manual.map((m) => m.line).sort((a, b) => a - b),
+    [8, 21, 25, 31, 32, 42, 48, 53, 71, 76],
+  );
+  assert.deepEqual(
+    manual
+      .filter((m) => m.message.includes("useState"))
+      .map((m) => m.line)
+      .sort(),
+    [31, 32, 53],
+  );
+  assert.deepEqual(
+    manual.filter((m) => m.message.includes("比較関数")).map((m) => m.line),
+    [71],
+  );
+  assert.ok(!reports.some((m) => m.rule === "memo-dependencies"));
+  assert.deepEqual(
+    reports
       .filter((m) => Object.hasOwn(memoRules, m.rule))
-      .map((m) => [m.file, m.rule, m.severity, m.line, m.column, m.message])
+      .map((m) => [m.file, m.rule, m.severity, m.line, m.column, m.message.split("\n")[0]])
       .sort(order),
     findings
-      .filter((f) => f.rule !== "manual-memo")
       .map((f) => [
         basename(f.file),
         f.rule,
-        f.rule === "no-contract" ? "warning" : "error",
+        f.rule === "require-hook-contract" ? "warning" : "error",
         f.loc?.line ?? 1,
         (f.loc?.column ?? 0) + 1,
-        `[${f.rule}/${f.kind}] ${f.message}`,
+        f.message.split("\n")[0],
       ])
       .sort(order),
   );
+});
+
+test("unstable tuples must be destructured at the declaration, regardless of later reads", () => {
+  const reports = oxlint({
+    "state.tsx": `import React, {useState as useCount} from "react";
+export function Counter() {
+  const pair =
+    useCount(0);
+  const [count] = pair;
+  const other = React.useState(0);
+  const [first, ...rest] = useCount(0);
+  const [, set] = useCount(0);
+  const [typed] = useCount(0) as [number, Function];
+  useCount(0);
+  return <View count={count} value={other[0]} again={other[0]} />;
+}`,
+  })
+    .filter((m) => m.rule === "require-hook-destructuring")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => [r.line, r.column]),
+    [
+      [3, 9],
+      [6, 9],
+      [7, 17],
+    ],
+  );
+  assert.match(reports[0].message, /useState.*配列[^]*宣言時に分割代入/);
+  assert.match(reports[2].message, /\.\.\.rest/);
+});
+
+test("contracts apply to local hooks by import path and exported name", () => {
+  const session = { returns: "unstable", props: { user: { returns: "stable" } } };
+  const files = {
+    "app.tsx": `import { useSession as useProfile, useOther } from "@/hooks";
+import { useSession, useStable } from "./hooks";
+export function App() {
+  const profile = useProfile();
+  const user = useSession();
+  const {user: viewer} = useProfile()!;
+  const {user: current, ...rest} = useSession();
+  const other = useOther();
+  const stable = useStable();
+  return <View user={user.user} profile={profile.user} other={other} stable={stable}/>;
+}
+export function Shadow({ useSession }) {
+  const local = useSession();
+  return <View local={local}/>;
+}`,
+  };
+  const config = {
+    aliases: { "@/": "src/" },
+    contracts: {
+      "@/hooks#useSession": session,
+      "./hooks#useSession": session,
+      "./hooks#useStable": { returns: "stable", props: session.props },
+    },
+  };
+  const relevant = (rules) =>
+    oxlint(files, config, rules).filter((m) =>
+      ["require-hook-destructuring", "no-unstable-hook-input", "require-hook-contract"].includes(
+        m.rule,
+      ),
+    );
+  const reports = relevant().sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((m) => [m.line, m.rule, m.severity]),
+    [4, 5, 7].map((n) => [n, "require-hook-destructuring", "error"]),
+  );
+  assert.deepEqual(relevant({ "react-memo/require-hook-destructuring": "off" }), []);
+});
+
+test("direct uses, later destructuring and rest cannot bypass the declaration rule", () => {
+  const reports = oxlint(
+    {
+      "direct.tsx": `import {useParams} from "react-router";
+export function A() {
+  const params = useParams();
+  const {id} = params;
+  const direct = useParams().id;
+  const {id: other} = useParams();
+  return <View params={useParams()} id={id} other={other} direct={direct}/>;
+}`,
+    },
+    { contracts },
+  );
+  assert.deepEqual(
+    reports
+      .filter((m) => m.rule === "require-hook-destructuring")
+      .map((m) => m.line)
+      .sort(),
+    [3, 5, 7],
+  );
+});
+
+test("unstable references are checked at hook inputs, not at the child component boundary", () => {
+  const files = {
+    "view.tsx": `import { useEffect as effect } from "react";
+import { useItems as useRows } from "./data";
+export function Parent() {
+  const items = useRows();
+  const alias = items as Item[];
+  const deps = [alias];
+  useTrack(alias);
+  effect(() => log(items), deps);
+  useObserve({ items });
+  useCount(items.length);
+  return <Child items={items} onClick={() => log(items)} />;
+}
+function Child({items}) {
+  useTrack(items);
+  return <p>{items.length}</p>;
+}
+export function useView() {
+  const items = useRows();
+  return <Child items={items} />;
+}
+export function useCountOnly() {
+  const items = useRows();
+  return items.length;
+}
+export function Direct() {
+  useTrack(useRows());
+  return <Child items={useRows()} />;
+}`,
+  };
+  const config = { contracts: { "./data#useItems": { returns: "unstable" } } };
+  const reports = oxlint(files, config)
+    .filter((r) => r.rule === "no-unstable-hook-input")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => r.line),
+    [7, 8, 9, 26],
+  );
+  assert.match(reports[0].message, /useItems.*useTrack/);
+  assert.match(reports[1].message, /useItems.*useEffect/);
+  assert.match(reports[2].message, /useItems.*useObserve/);
+});
+
+test("a hook dependency is checked even when the effect also closes over the value", () => {
+  const reports = oxlint(
+    {
+      "effect.tsx": `import {useEffect} from "react";
+import {useRender} from "some-ui";
+export function View({props}) {
+  const element = useRender(props);
+  useEffect(() => log(element), [element]);
+  return <Child content={element}/>;
+}`,
+    },
+    { contracts },
+  ).filter((r) => r.rule === "no-unstable-hook-input");
+  assert.deepEqual(
+    reports.map(({ line, column }) => [line, column]),
+    [[5, 34]],
+  );
+  assert.match(reports[0].message, /useRender.*element を毎回作る.*useEffect/);
+});
+
+test("custom hooks forward unstable references in the same component, unlike JSX props", () => {
+  const reports = oxlint(
+    {
+      "forward.tsx": `import { useItems } from "./data";
+export function useForward() { const items = useItems(); return items; }
+export const useImplicit = () => useItems();
+export const useWrapped = () => ({ items: useItems() });
+export function useView() { const items = useItems(); return items && <Child items={items} />; }
+export function Parent() { return useItems(); }`,
+    },
+    { contracts: { "./data#useItems": { returns: "unstable" } } },
+  ).filter((r) => r.rule === "no-unstable-hook-input");
+  assert.deepEqual(reports.map((r) => r.line).sort(), [2, 3, 4]);
+  for (const report of reports) assert.match(report.message, /useItems.*呼び出し元/);
+});
+
+test("declaration and hook input checks have separate diagnostics and switches", () => {
+  const files = {
+    "split.tsx": `import { useState } from "react";
+import { useItems, useStore } from "./data";
+export function Parent() {
+  const pair = useState(0);
+  const items = useItems();
+  const { items: records, id } = useStore();
+  useTrack(items);
+  useTrack(records);
+  useTrack(id);
+  return <Child pair={pair} items={items} records={records} />;
+}`,
+  };
+  const config = {
+    contracts: {
+      "./data#useItems": { returns: "unstable" },
+      "./data#useStore": {
+        returns: "unstable",
+        props: { items: { returns: "unstable" }, id: { returns: "stable" } },
+      },
+    },
+  };
+  const declaration = "require-hook-destructuring";
+  const input = "no-unstable-hook-input";
+  const relevant = (rules) =>
+    oxlint(files, config, rules)
+      .filter((r) => [declaration, input].includes(r.rule))
+      .map((r) => [r.line, r.rule])
+      .sort();
+  assert.deepEqual(relevant(), [
+    [4, declaration],
+    [7, input],
+    [8, input],
+  ]);
+  assert.deepEqual(relevant({ ["react-memo/" + input]: "off" }), [[4, declaration]]);
+  assert.deepEqual(relevant({ ["react-memo/" + declaration]: "off" }), [
+    [7, input],
+    [8, input],
+  ]);
 });

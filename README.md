@@ -2,11 +2,10 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `dropped-memo` として報告し、手動メモをやめて Compiler に任せられるようにする。
+React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、手動メモをやめて Compiler に任せられるようにする。
 
-- **Oxlint プラグイン**: `dropped-memo` などの memo-lint、React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `flat-jsx-map`
-- **Vite プラグイン**: 検査と同じ Compiler でビルドし、失敗や opt-out があればビルドを止める。Vitest の SSR 変換も対象
-- **CLI**: 全関数がコンパイルされたかの照合と、依存関係の調査
+- **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
+- **Vite プラグイン**は、実際に変換するコードを検査する。コンパイル失敗、opt-out、対象漏れ、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。
 
 Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 5.9〜6。
 
@@ -30,12 +29,12 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 }
 ```
 
-| 項目          | 内容                                                                                      |
-| ------------- | ----------------------------------------------------------------------------------------- |
-| `directories` | コンパイルと検査の対象（必須）                                                            |
-| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                       |
-| `aliases`     | import の別名                                                                             |
-| `contracts`   | ライブラリの hook の戻り値が安定か（[書き方](docs/memo-lint.md#no-contractlibrary-hook)） |
+| 項目          | 内容                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| `directories` | コンパイルと検査の対象（必須）                                                              |
+| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                         |
+| `aliases`     | import の別名                                                                               |
+| `contracts`   | ライブラリや自作 hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
 
 ```ts
 // oxlint.config.mts（Vite+ では vite.config.ts の lint）
@@ -43,12 +42,13 @@ import { defineConfig } from "oxlint";
 import { reactMemoLint } from "react-memo-lint";
 
 export default defineConfig({
-  overrides: [reactMemoLint({ rules: { "react-memo/flat-jsx-map": "off" } })],
+  overrides: [reactMemoLint()],
 });
 ```
 
 ```ts
 // vite.config.ts
+import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { reactCompiler } from "react-memo-lint/vite";
 
@@ -57,20 +57,45 @@ export default defineConfig({ plugins: [reactCompiler(), react()] });
 
 Compiler は型も取り除く。Storybook の props 表のように型を読むプラグインがあれば、その後ろに `reactCompiler()` を置く。
 
-## コマンド
+## CI と検査範囲
 
 ```sh
-npx react-memo-lint check          # 列挙した全関数がコンパイルされ、lint が抑制されていないか
-npx react-memo-lint memo --json    # memo-lint の報告と、その根拠
-npx react-memo-lint inspect Table --binding rows
-npx react-memo-lint impact Table --change selected
-npx react-memo-lint source Table   # 変換後のコード。--ir で中間表現
-npx react-memo-lint diff Table --base main
+npx oxlint
+npx vite build
 ```
 
-lint だけでは、対象に選ばれなかった関数や、コメントで抑制された報告を見逃す。CI では `check` も実行する。
+Oxlint と Vite は同じ基準でコンパイル候補を探し、実際の Compiler の結果と照合する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。
 
-報告を直すときは[報告ごとの直し方](docs/memo-lint.md)を読む。
+Oxlint は設定したディレクトリを lint する。診断の読み方と修正例は[報告ごとの直し方](docs/memo-lint.md)を参照。
+
+Vite は設定したディレクトリ内で実際に変換する `.ts` と `.tsx` を検査する。TypeScript で見つけたコンポーネント・hook を Compiler の処理結果と照合し、対象漏れを `Unselected` として報告する。コンパイルが成功しても、同じ変換で得た中間表現から `no-dropped-memoization` が見つかれば停止する。Oxlint のルール設定は Vite の検査に影響しない。
+
+テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Vitest の SSR 変換や Storybook のビルドで読み込まれたときに検査される。どの環境でも読み込まれないファイルは Vite の検査対象外。
+
+## ルールの設定と移行
+
+`reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
+
+手動メモは禁止し、外すときの注意点も `no-manual-memoization` で報告する。`preserve-manual-memoization`、`memo-dependencies`、`use-memo` は既定で無効。移行中などに必要なルールは個別に有効化できる。
+
+```ts
+reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
+```
+
+`react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
+
+`react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
+
+| 旧名                   | 新名                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------ |
+| `compile`              | `require-compilation`（未選択）、`no-bailout`（コンパイル断念）、`no-compiler-opt-out`（明示的な除外） |
+| `dropped-memo`         | `no-dropped-memoization`                                                                               |
+| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-input`（入力の検査）                      |
+| `no-contract`          | `require-hook-contract`（警告）                                                                        |
+| `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                                            |
+| `manual-memo`          | `no-manual-memoization` に統合                                                                         |
 
 ## 開発
 

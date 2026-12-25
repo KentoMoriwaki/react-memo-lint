@@ -1,4 +1,4 @@
-// Keep the audit and every runtime transform on exactly the same Compiler.
+// Keep lint and every runtime transform on exactly the same Compiler.
 export const compilerOptions = {
   compilationMode: "infer",
   target: "19",

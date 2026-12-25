@@ -1,4 +1,4 @@
-// hook-result-whole / no-contract: 直す前（*Before）と、直した後（*After）
+// hook の分割代入・依存・契約: 直す前（*Before）と、直した後（*After）
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { useRender } from "some-ui";
@@ -44,8 +44,8 @@ export function ParamsAfter() {
   return null;
 }
 
-// ---- プロパティの読み出しだけなら、変数に受けてもよい
-export function LaneMemberOk({ read }) {
+// ---- プロパティだけを使う場合も宣言時に分割する
+export function LaneMemberBefore({ read }) {
   const lane = useLane(read);
   useEffect(() => log(lane.promise), [lane.promise]);
   return null;

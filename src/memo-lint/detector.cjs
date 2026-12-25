@@ -644,54 +644,6 @@ function hoistedOf(scope, ctx) {
   return out;
 }
 
-/**
- * Compiler が実際に捕捉した依存のうち、hook の戻り値を丸ごと使っているもの。
- * （プロパティの読み出し `x.a` は依存も `x.a` になるが、メソッド呼び出し `x.f()` や丸ごとの受け渡しは `x` 全体になる）
- */
-function wholeHookDeps(fn, instrs, names) {
-  // hook の呼び出しの戻り値から、代入と読み出しだけでたどれる identifier（分割代入は含めない）
-  const next = new Map();
-  const add = (a, b) => {
-    if (!next.has(a)) next.set(a, []);
-    next.get(a).push(b);
-  };
-  for (const i of instrs) {
-    const v = i.value;
-    if ((v.kind === "StoreLocal" || v.kind === "StoreContext") && v.value) {
-      add(v.value.identifier.id, v.lvalue.place.identifier.id);
-      add(v.value.identifier.id, i.lvalue.identifier.id);
-    } else if ((v.kind === "LoadLocal" || v.kind === "LoadContext") && v.place)
-      add(v.place.identifier.id, i.lvalue.identifier.id);
-  }
-  const owner = new Map(); // identifier id → hook の呼び出し
-  for (const i of instrs) {
-    if (!isCall(i) || !isHookName(callName(i, names))) continue;
-    const stack = [i.lvalue.identifier.id];
-    while (stack.length) {
-      const id = stack.pop();
-      if (owner.has(id)) continue;
-      owner.set(id, i);
-      stack.push(...(next.get(id) ?? []));
-    }
-  }
-  const out = [];
-  for (const [, b] of fn.body.blocks) {
-    if (b.terminal.kind !== "scope") continue;
-    for (const d of b.terminal.scope.dependencies ?? []) {
-      if (d.path?.length) continue;
-      const hook = owner.get(d.identifier.id);
-      if (!hook) continue;
-      out.push({
-        hook: callName(hook, names),
-        hookLoc: locOf(hook.loc),
-        variable: d.identifier.name?.kind === "named" ? d.identifier.name.value : null,
-        scopeLoc: locOf(b.terminal.scope.loc),
-      });
-    }
-  }
-  return out;
-}
-
 /** hook の戻り値と、そこから代入・読み出しで届く place の id */
 function hookDerivedIds(instrs, names, edges) {
   const starts = instrs
@@ -778,7 +730,6 @@ function createDetector({ compilerVersion = "unknown" } = {}) {
           outcome: null,
           scopesBefore: new Set(),
           pruned: [],
-          wholeDeps: [],
         };
         functions.push(cur);
         return;
@@ -804,9 +755,6 @@ function createDetector({ compilerVersion = "unknown" } = {}) {
           }
         }
         cur.scopesBefore = null; // IR を持ち続けない
-      } else if (v.kind === "hir" && v.name === "PropagateScopeDependenciesHIR") {
-        const instrs = allInstructions(v.value);
-        cur.wholeDeps = wholeHookDeps(v.value, instrs, calleeNames(instrs));
       } else if (v.kind === "reactive" && v.name === "PruneHoistedContexts") {
         const decls = prunedDeclarations(v.value);
         for (const p of cur.pruned) p.declarations = decls.get(p.scopeId) ?? 0;

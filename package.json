@@ -8,9 +8,6 @@
     "type": "git",
     "url": "git+https://github.com/KentoMoriwaki/react-memo-lint.git"
   },
-  "bin": {
-    "react-memo-lint": "src/cli/main.mjs"
-  },
   "files": [
     "compiler",
     "docs",

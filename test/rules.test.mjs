@@ -6,11 +6,13 @@ import { describe, it, test } from "node:test";
 import { RuleTester } from "oxlint/plugins-dev";
 import ts from "typescript";
 import { classifyEvent, compileSource, unselectedTargets } from "../src/compile.mjs";
-import { collectTargets } from "../src/inventory.mjs";
+import { targetsIn } from "../src/inventory.mjs";
 import { perText } from "../src/per-text.mjs";
 import { rules } from "../src/rules.mjs";
 import { suppressesReact } from "../src/suppression.mjs";
-import { oxlint } from "./oxlint.mjs";
+import { oxlint, withProject } from "./oxlint.mjs";
+import { reactMemoLint } from "../src/index.mjs";
+import plugin from "../src/oxlint.mjs";
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -24,6 +26,65 @@ const bad = (code, count = 1) => ({
 function check(name, valid, invalid) {
   tester.run(name, rules[name], { valid: valid.map(fixture), invalid });
 }
+
+test("the preset uses canonical rule names and leaves manual memo maintenance opt-in", () => {
+  withProject({ "app.tsx": "export const x = 1;" }, {}, (root) => {
+    const { rules: preset } = reactMemoLint({ root });
+    for (const name of [
+      "compile",
+      "dropped-memo",
+      "no-contract",
+      "manual-memo",
+      "unstable-hook-result",
+      "no-unstable-hook-result",
+      "flat-jsx-map",
+    ]) {
+      assert.ok(!Object.hasOwn(plugin.rules, name), name);
+    }
+    for (const name of ["memo-dependencies", "preserve-manual-memoization", "use-memo"]) {
+      assert.ok(Object.hasOwn(plugin.rules, name));
+      assert.ok(!Object.hasOwn(preset, "react-memo/" + name));
+    }
+    for (const name of [
+      "no-dropped-memoization",
+      "require-hook-destructuring",
+      "no-unstable-hook-input",
+      "no-manual-memoization",
+      "no-unstable-jsx-map-props",
+      "require-compilation",
+      "no-bailout",
+      "exhaustive-deps",
+    ]) {
+      assert.equal(preset["react-memo/" + name], "error");
+    }
+    assert.equal(preset["react-memo/require-hook-contract"], "warn");
+  });
+});
+
+test("manual memo advice is reported once at each call, including aliases", () => {
+  const reports = oxlint({
+    "alias.tsx": `import React, { useMemo as cache } from "react";
+const { memo: wrap } = React;
+const make = cache;
+export function Example() {
+  const map = make(() => new Map(), []);
+  const n = cache(() => Math.max(1, 2), []);
+  return <p>{n + map.size}</p>;
+}
+export const Wrapped = wrap(Example, same);
+export const Other = React.memo(Example, same);
+function local(cache) { return cache(() => new Set(), []); }`,
+  })
+    .filter((m) => m.rule === "no-manual-memoization")
+    .sort((a, b) => a.line - b.line);
+  assert.deepEqual(
+    reports.map((r) => r.line),
+    [5, 6, 9, 10],
+  );
+  assert.match(reports[0].message, /Map.*useState/);
+  assert.doesNotMatch(reports[1].message, /useState/);
+  for (const r of reports.slice(2)) assert.match(r.message, /比較関数/);
+});
 
 check(
   "no-manual-memoization",
@@ -105,7 +166,7 @@ check(
 );
 
 check(
-  "flat-jsx-map",
+  "no-unstable-jsx-map-props",
   [
     "items.map(item => <Row key={item.id} item={item} onSelect={select}/>);",
     "items.map(item => <li key={item.id} onClick={() => select(item.id)}>{item.name.toUpperCase()}</li>);",
@@ -147,6 +208,26 @@ test("suppressions of React rules are found in both directive syntaxes", () => {
   assert.ok(!suppressesReact(" oxlint-disable no-console"));
 });
 
+test("bailouts and official diagnostics can be enabled independently", () => {
+  const files = {
+    "app.tsx": "export function App({obj}) { obj.x = 1; return <p>{obj.x}</p>; }",
+    "helper.tsx": 'function lower(props) { "use memo"; props.x = 1; return <p>{props.x}</p>; }',
+  };
+  for (const disabled of [null, "immutability", "no-bailout"]) {
+    const rules = disabled ? { ["react-memo/" + disabled]: "off" } : {};
+    const reports = oxlint(files, {}, rules);
+    for (const file of Object.keys(files)) {
+      assert.deepEqual(
+        reports
+          .filter((m) => m.file === file)
+          .map((m) => m.rule)
+          .sort(),
+        ["immutability", "no-bailout"].filter((rule) => rule !== disabled),
+      );
+    }
+  }
+});
+
 test("lint and build agree on representative code", () => {
   const cases = [
     [
@@ -162,7 +243,7 @@ test("lint and build agree on representative code", () => {
     [
       "import {useCallback} from 'react'; export function Ref({resetKey}: {resetKey: string}) { const ref = useCallback((node: HTMLDivElement | null) => node?.scrollIntoView(), [resetKey]); return <div ref={ref}/>; }",
       "failure",
-      "memo-dependencies",
+      "no-bailout",
     ],
     ["export function Search(){ 'use no memo'; return <div/>; }", "skip", "no-compiler-opt-out"],
     [
@@ -204,7 +285,7 @@ export class Boundary { render() { return <div/>; } }`;
       noLib: true,
       types: [],
     });
-    const targets = collectTargets([f, other], [program]);
+    const targets = targetsIn(program, f);
     assert.deepEqual(
       targets.map((target) => target.name).sort((a, b) => a.localeCompare(b)),
       ["Comp", "Excluded", "Mapped", "Missing", "useValue"],
@@ -239,7 +320,7 @@ items.map(item => <Row value={active ? item : fallback} />);
 items.map(item => { const selected = map.get(item.id); return <Row value={selected} />; });`;
   assert.deepEqual(
     oxlint({ "fixture.tsx": code }).map((message) => [message.rule, message.line]),
-    [["flat-jsx-map", 9]],
+    [["no-unstable-jsx-map-props", 9]],
   );
 });
 

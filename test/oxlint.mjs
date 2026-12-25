@@ -36,9 +36,9 @@ export function withProject(files, config, run) {
 }
 
 /** What the real Oxlint reports with the published configuration. */
-export function oxlint(files, config = {}) {
+export function oxlint(files, config = {}, rules = {}) {
   return withProject(files, config, (root) => {
-    const override = reactMemoLint({ root });
+    const override = reactMemoLint({ root, rules });
     override.jsPlugins = [join(packageRoot, "src/oxlint.mjs")];
     writeFileSync(
       join(root, ".oxlintrc.json"),
