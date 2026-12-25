@@ -89,7 +89,12 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-旧版から移行する場合は CI から独自 CLI の呼び出しを削除する。ルールを上書きしている場合は `react-memo/` の後ろを次のように変更する。
+### v0.2.0 から v0.3.0 への移行
+
+1. `devDependencies` の URL を v0.3.0 の `react-memo-lint-0.3.0.tgz` に変更し、ロックファイルを更新する。
+2. v0.3.0 で独自 CLI を廃止したため、CI で `react-memo-lint check` を実行していた箇所を [Oxlint と Vite の検査](#ci-と検査範囲)に切り替える。テストや Storybook でしか読み込まないファイルは、それぞれの Vite 設定にも `reactCompiler()` を追加する。
+3. `react-memo.config.json` は読み込み時に [JSON Schema](react-memo.schema.json) で検証される。設定エラーが出たら、表示された項目を修正する。
+4. Oxlint でルールを上書きしている場合は、`react-memo/` の後ろを次のように変更する。
 
 | 旧名                   | 新名                                                                                                   |
 | ---------------------- | ------------------------------------------------------------------------------------------------------ |
