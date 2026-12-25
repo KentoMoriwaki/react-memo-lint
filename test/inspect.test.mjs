@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compileTarget, functionsIn, differences } from "../scripts/inspect.mjs";
-import { inspect, impact } from "../src/inspect.mjs";
+import { inspect, impact } from "../dist/inspect.js";
 
 function analyze(source, name = "Demo") {
   const file = "fixture.tsx";

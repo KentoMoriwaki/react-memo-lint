@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build, createServer } from "vite";
-import { compileSource } from "../src/compile.mjs";
-import { loadProject, sourcePattern } from "../src/project.mjs";
-import { reactCompiler } from "../src/vite.mjs";
+import { compileSource } from "../dist/compile.js";
+import { loadProject, sourcePattern } from "../dist/project.js";
+import { reactCompiler } from "react-memo-lint/vite";
 import { oxlint, withProject } from "./oxlint.mjs";
 
 const counter = "export function Counter({n}: {n: number}) { return <p>{n}</p>; }";

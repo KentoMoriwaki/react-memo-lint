@@ -1,5 +1,6 @@
-import { perText } from "./per-text.mjs";
-import { lintSource } from "./compile.mjs";
+import type { CreateRule } from "@oxlint/plugins";
+import { perText } from "./per-text.js";
+import { lintSource } from "./compile.js";
 
 // Rule names of eslint-plugin-react-hooks for the Compiler's categories.
 const categories = {
@@ -29,11 +30,11 @@ const categories = {
   "void-use-memo": "VoidUseMemo",
 };
 // These two never use the Compiler.
-const independent = ["rules-of-hooks", "exhaustive-deps"];
+const independent = ["rules-of-hooks", "exhaustive-deps"] as const;
 
 const diagnostics = perText((filename, text) => lintSource(filename, text));
 
-function compilerRule(category) {
+function compilerRule(category: string): CreateRule {
   return {
     meta: { type: "problem", schema: [] },
     create(context) {
@@ -54,9 +55,12 @@ function compilerRule(category) {
 }
 
 /** The plugin's rules, with the Compiler ones reported by the build's Compiler. */
-export function compilerRules(hooks) {
-  const rules = {
-    ...Object.fromEntries(independent.map((name) => [name, hooks.rules[name]])),
+export function compilerRules(hooks: typeof import("eslint-plugin-react-hooks")) {
+  const rules: Record<string, CreateRule> = {
+    // These two ESLint rules run through Oxlint’s compatibility API.
+    ...Object.fromEntries(
+      independent.map((name) => [name, hooks.rules[name] as unknown as CreateRule]),
+    ),
     ...Object.fromEntries(
       Object.entries(categories).map(([name, category]) => [name, compilerRule(category)]),
     ),

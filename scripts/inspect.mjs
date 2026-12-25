@@ -1,7 +1,7 @@
 // Developer helpers for examining generated code and comparing two revisions.
 import { traverse } from "@babel/core";
-import { compileSource, eventDiagnostic } from "../src/compile.mjs";
-import { nameOf, parse, parseCompiled } from "../src/inspect.mjs";
+import { compileSource, eventDiagnostic } from "../dist/compile.js";
+import { nameOf, parse, parseCompiled } from "../dist/inspect.js";
 
 export function functionsIn(filename, source, name) {
   const ast = parse(filename, source);

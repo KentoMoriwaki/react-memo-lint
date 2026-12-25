@@ -5,11 +5,11 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { test } from "node:test";
 import babel from "@babel/core";
-import { compileSource } from "../src/compile.mjs";
-import memoLint from "../src/memo-lint/memo-lint.cjs";
-import { replay } from "../src/memo-lint/replay.mjs";
-import { memoRules, selectionFindings } from "../src/memo-lint/rules.mjs";
-import { loadProgram } from "../src/types.mjs";
+import { compileSource } from "../dist/compile.js";
+import * as memoLint from "../dist/memo-lint/memo-lint.js";
+import { replay } from "../dist/memo-lint/replay.js";
+import { memoRules, selectionFindings } from "../dist/memo-lint/rules.js";
+import { loadProgram } from "../dist/types.js";
 import { oxlint } from "./oxlint.mjs";
 
 const contracts = {

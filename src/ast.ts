@@ -1,47 +1,66 @@
-export const hookName = (name) => name === "use" || /^use[A-Z0-9]/.test(name ?? "");
-export const componentName = (name) => /^[A-Z]/.test(name ?? "");
+import type { ESTree, Definition, SourceCode, Scope } from "@oxlint/plugins";
 
-export function isFunction(node) {
+export type Node = ESTree.Node;
+export type MaybeNode = Node | null | undefined;
+export type FunctionNode =
+  | ESTree.ArrowFunctionExpression
+  | (ESTree.Function & { body: ESTree.FunctionBody });
+// Oxlint exposes a single Definition interface for all binding kinds.
+type Binding = Definition &
+  (
+    | { type: "Variable"; node: ESTree.VariableDeclarator; parent: ESTree.VariableDeclaration }
+    | {
+        type: "ImportBinding";
+        node: ESTree.ImportDeclarationSpecifier;
+        parent: ESTree.ImportDeclaration;
+      }
+    | { type: Exclude<Definition["type"], "Variable" | "ImportBinding"> }
+  );
+export const hookName = (name?: string | null) => name === "use" || /^use[A-Z0-9]/.test(name ?? "");
+export const componentName = (name?: string | null) => /^[A-Z]/.test(name ?? "");
+
+export function isFunction(node: MaybeNode): node is FunctionNode {
   return ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"].includes(
-    node?.type,
+    node?.type ?? "",
   );
 }
 
-export function unwrap(node) {
+export function unwrap(node: Node): Node;
+export function unwrap(node: MaybeNode): MaybeNode;
+export function unwrap(node: MaybeNode): MaybeNode {
   while (
-    [
-      "ChainExpression",
-      "TSAsExpression",
-      "TSSatisfiesExpression",
-      "TSNonNullExpression",
-      "TSTypeAssertion",
-      "TSInstantiationExpression",
-    ].includes(node?.type)
+    node &&
+    (node.type === "ChainExpression" ||
+      node.type === "TSAsExpression" ||
+      node.type === "TSSatisfiesExpression" ||
+      node.type === "TSNonNullExpression" ||
+      node.type === "TSTypeAssertion" ||
+      node.type === "TSInstantiationExpression")
   ) {
     node = node.expression;
   }
   return node;
 }
 
-export function propertyName(node) {
+export function propertyName(node: MaybeNode) {
   if (!node) return undefined;
-  const property = node.property ?? node.key;
-  return !node.computed && property?.type === "Identifier"
+  const property = "property" in node ? node.property : "key" in node ? node.key : undefined;
+  return !("computed" in node && node.computed) && property?.type === "Identifier"
     ? property.name
     : property?.type === "Literal" && typeof property.value === "string"
       ? property.value
       : undefined;
 }
 
-export function definition(source, node) {
+export function definition(source: SourceCode, node: MaybeNode) {
   if (node?.type !== "Identifier") return undefined;
-  for (let scope = source.getScope(node); scope; scope = scope.upper) {
+  for (let scope: Scope | null = source.getScope(node); scope; scope = scope.upper) {
     const variable = scope.set.get(node.name);
-    if (variable) return variable.defs.length === 1 ? variable.defs[0] : undefined;
+    if (variable) return variable.defs.length === 1 ? (variable.defs[0] as Binding) : undefined;
   }
 }
 
-function importInfo(source, node) {
+function importInfo(source: SourceCode, node: MaybeNode) {
   const def = definition(source, node);
   if (def?.type !== "ImportBinding") return undefined;
   const specifier = def.node;
@@ -50,12 +69,18 @@ function importInfo(source, node) {
     module: def.parent.source.value,
     name:
       specifier.type === "ImportSpecifier"
-        ? (specifier.imported.name ?? specifier.imported.value)
+        ? specifier.imported.type === "Identifier"
+          ? specifier.imported.name
+          : specifier.imported.value
         : "*",
   };
 }
 
-export function reactNamespace(source, node, seen = new Set()) {
+export function reactNamespace(
+  source: SourceCode,
+  node: MaybeNode,
+  seen = new Set<Node>(),
+): boolean {
   node = unwrap(node);
   if (!node || seen.has(node)) return false;
   seen.add(node);
@@ -70,12 +95,16 @@ export function reactNamespace(source, node, seen = new Set()) {
   );
 }
 
-export function reactAPI(source, node) {
+export function reactAPI(source: SourceCode, node: MaybeNode) {
   return reactReference(source, node)?.name;
 }
 
 // Keep the original reference so a call can replace a diagnostic on its import.
-export function reactReference(source, node, seen = new Set()) {
+export function reactReference(
+  source: SourceCode,
+  node: MaybeNode,
+  seen = new Set<Node>(),
+): { name: string | undefined; node: Node } | undefined {
   node = unwrap(node);
   if (!node || seen.has(node)) return undefined;
   seen.add(node);
@@ -100,7 +129,7 @@ export function reactReference(source, node, seen = new Set()) {
     return { name: propertyName(node), node };
 }
 
-export function hookCall(source, node) {
+export function hookCall(source: SourceCode, node: MaybeNode) {
   node = unwrap(node);
   if (node?.type !== "CallExpression") return false;
   const callee = unwrap(node.callee);
@@ -118,18 +147,23 @@ export function hookCall(source, node) {
   );
 }
 
-export function walk(source, node, visit, skipFunctions = false) {
+export function walk(
+  source: SourceCode,
+  node: MaybeNode,
+  visit: (child: Node) => void,
+  skipFunctions = false,
+) {
   if (!node) return;
   visit(node);
   if (skipFunctions && isFunction(node)) return;
   for (const key of source.visitorKeys[node.type] ?? []) {
-    const children = node[key];
+    const children = (node as unknown as Record<string, MaybeNode | MaybeNode[]>)[key];
     for (const child of Array.isArray(children) ? children : [children]) {
       if (child?.type) walk(source, child, visit, skipFunctions);
     }
   }
 }
 
-export function enclosingFunction(source, node) {
-  return source.getAncestors(node).findLast(isFunction);
+export function enclosingFunction(source: SourceCode, node: Node) {
+  return (source.getAncestors(node) as Node[]).findLast(isFunction);
 }
