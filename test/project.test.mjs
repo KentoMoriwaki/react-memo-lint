@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
+import ts from "typescript";
 import { build, createServer } from "vite";
 import { compileSource } from "../dist/compile.js";
 import { loadProject, sourcePattern } from "../dist/project.js";
@@ -21,13 +22,13 @@ test("a misspelled config fails instead of checking nothing", () => {
     withProject({}, config, (root) => assert.throws(() => loadProject(root)));
 });
 
-function bundle(code, { ssr = false, files = {} } = {}) {
+function bundle(code, { ssr = false, files = {}, plugins = [] } = {}) {
   return withProject({ "a.tsx": code, ...files }, {}, async (root) => {
     const { output } = await build({
       configFile: false,
       root,
       logLevel: "silent",
-      plugins: reactCompiler({ root }),
+      plugins: [...plugins, ...reactCompiler({ root })],
       build: {
         write: false,
         minify: false,
@@ -206,36 +207,93 @@ export function App() { return <p>{useInfo()}</p>; }`,
   );
 });
 
-test("a dev transform checks the supplied source before buildEnd and recovers after edits", async () => {
-  await withProject({ "a.tsx": counter }, {}, async (root) => {
-    const [plugin] = reactCompiler({ root });
+test("dev skips TypeScript coverage, still checks memoization and recovers after edits", async () => {
+  await withProject({ "a.tsx": counter }, { tsconfig: "missing.json" }, async (root) => {
+    const [plugin, report] = reactCompiler({ root });
+    report.configResolved({ command: "serve" });
     const transform = (source) => plugin.transform.handler(source, join(root, "src/a.tsx"));
-    await assert.rejects(transform(unselected), /Unselected/);
+    await transform(unselected);
     await assert.rejects(transform(dropped), /react-memo\/no-dropped-memoization/);
     assert.match((await transform(counter)).code, /react\/compiler-runtime/);
+    await report.buildEnd();
   });
 });
 
-test("JSX coverage follows edits and stays separate for each Vite environment", async () => {
+test("buildEnd checks the supplied sources in either order, separately per environment", async () => {
   const files = {
     "app.tsx":
       "import { child as Child } from './child'; export function App() { return <Child/>; }",
     "child.tsx": "export function child() { return null; }",
   };
   await withProject(files, {}, async (root) => {
-    const [plugin] = reactCompiler({ root });
+    const [plugin, report] = reactCompiler({ root });
+    report.configResolved({ command: "build" });
     const client = {},
       ssr = {};
     const transform = (environment, file, text = files[file]) =>
       plugin.transform.handler.call({ environment }, text, join(root, "src", file));
-    await transform(client, "child.tsx");
+    const finish = (environment) => report.buildEnd.call({ environment, error: assert.fail });
+
+    await transform(client, "child.tsx", "\n" + files["child.tsx"]);
     await transform(ssr, "app.tsx");
-    await assert.rejects(transform(client, "app.tsx"), /Unselected.*Child/);
-    await assert.rejects(transform(ssr, "child.tsx"), /Unselected.*Child/);
-    await transform(client, "child.tsx", '\nexport function child() { "use memo"; return <p/>; }');
-    await transform(client, "app.tsx", counter);
-    await transform(client, "child.tsx");
+    await transform(client, "app.tsx");
+    await transform(ssr, "child.tsx", "\n\n" + files["child.tsx"]);
+    await assert.rejects(finish(client), /child\.tsx:2:8 \[Unselected\] Child/);
+    await assert.rejects(finish(ssr), /child\.tsx:3:8 \[Unselected\] Child/);
   });
+});
+
+test("watch builds recheck cached modules until they leave the build", async () => {
+  await withProject({ "a.tsx": counter, "other.tsx": unselected }, {}, async (root) => {
+    const [plugin, report] = reactCompiler({ root });
+    report.configResolved({ command: "build" });
+    const entry = join(root, "src/a.tsx");
+    const other = join(root, "src/other.tsx");
+    const active = new Set([entry, other]);
+    const context = {
+      environment: {},
+      meta: { watchMode: true },
+      getModuleIds: () => active.keys(),
+      error: assert.fail,
+    };
+    await plugin.transform.handler.call(context, counter, entry);
+    await plugin.transform.handler.call(context, unselected, other);
+    await assert.rejects(report.buildEnd.call(context), /Unselected/);
+    await assert.rejects(report.buildEnd.call(context), /Unselected/);
+    active.delete(other);
+    await report.buildEnd.call(context);
+  });
+});
+
+test("a build creates one Program for a tsconfig even when an earlier plugin edits every component", async (t) => {
+  const names = Array.from({ length: 16 }, (_, i) => "Part" + i);
+  const files = Object.fromEntries(
+    names.map((name) => [name + ".tsx", counter.replace("Counter", name)]),
+  );
+  // Every new Program reads this tsconfig root from disk exactly once.
+  files["probe.ts"] = "export const value = 1;";
+  const read = t.mock.method(ts.sys, "readFile");
+  const code = await bundle(
+    names.map((name) => `export { ${name} } from "./${name}";`).join("\n"),
+    {
+      files,
+      plugins: [
+        {
+          name: "docgen",
+          enforce: "pre",
+          transform(source, id) {
+            const name = id.match(/\/(Part\d+)\.tsx$/)?.[1];
+            if (name) return `\n${source}\n${name}.__docgenInfo = {};`;
+          },
+        },
+      ],
+    },
+  );
+  assert.equal(code.match(/__docgenInfo/g)?.length, names.length);
+  assert.equal(
+    read.mock.calls.filter(({ arguments: [path] }) => path.endsWith("/src/probe.ts")).length,
+    1,
+  );
 });
 
 test("the dev server rejects dropped memoization in client and SSR requests", async () => {

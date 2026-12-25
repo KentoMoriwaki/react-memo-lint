@@ -14,7 +14,7 @@ export function programFor(filename: string, text: string) {
   const key = config?.path ?? "";
   const loaded = programs.get(key);
   if (loaded?.getSourceFile(filename)?.text === text) return loaded;
-  const program = loadProgram(config, filename, loaded, (path) =>
+  const program = loadProgram(config, [filename], loaded, (path) =>
     path === filename ? text : undefined,
   );
   programs.set(key, program);
@@ -23,7 +23,7 @@ export function programFor(filename: string, text: string) {
 
 export function loadProgram(
   config: Config | undefined,
-  filename: string,
+  files: string[],
   previous: ts.Program | undefined,
   sourceFor: (path: string) => string | undefined,
 ) {
@@ -36,10 +36,11 @@ export function loadProgram(
   const host = ts.createCompilerHost(options, true);
   const read = host.readFile.bind(host);
   host.readFile = (path) => sourceFor(path) ?? read(path);
-  const roots = config?.fileNames ?? [];
+  const roots = new Set(config?.fileNames);
+  for (const file of files) roots.add(file);
   return ts.createProgram({
     options,
-    rootNames: roots.includes(filename) ? roots : [...roots, filename],
+    rootNames: [...roots],
     projectReferences: config?.projectReferences,
     host,
     oldProgram: previous,

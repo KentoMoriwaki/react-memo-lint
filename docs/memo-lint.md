@@ -87,12 +87,12 @@ lint が原因を特定できていない。報告と対象関数のコードを
 
 ## require-compilation
 
-Oxlint と Vite は TypeScript で候補を広めに拾い、各関数の開始位置を実際の Compiler の処理結果と照合する。Compiler が結果を返さなかった候補を、Oxlint は `require-compilation`、Vite は `Unselected` として報告する。
+Oxlint と Vite のビルドは TypeScript で候補を広めに拾い、各関数の開始位置を実際の Compiler の処理結果と照合する。Compiler が結果を返さなかった候補を、Oxlint は `require-compilation`、Vite は `Unselected` として報告する。
 
 - `use`、`useData` のような hook 名や、大文字で始まるコンポーネント名の関数は、本体の内容にかかわらず候補にする。入れ子の関数、オブジェクトのプロパティやメソッド、別名での公開も調べる。
 - `const View = preview ? () => <A /> : () => <B />` では両方の関数を個別に照合する。`??`、`||`、`&&` でも式の値になり得る関数を調べる。対象から漏れる場合は、各コンポーネントをトップレベルの名前付き関数として宣言し、条件式ではその名前を使う。
 - JSX のタグとして使われる関数や、内部で hook を呼ぶ関数も候補になる。例えば `<views.empty />` の実装が `() => null` でも検査する。
-- Oxlint は編集中のファイル内で報告する。Vite では別ファイルから JSX で参照される関数も、両方が変換された時点で照合する。実行時に生成される関数など、静的に定義を特定できないものは検出しきれない。
+- Oxlint は編集中のファイル内で報告する。Vite のビルドでは、参照元と定義元の両方を同じ環境で変換した場合に、ファイルをまたぐ JSX 参照も `buildEnd` で照合する。開発サーバーではこのルールの照合を行わない。実行時に生成される関数など、静的に定義を特定できないものは検出しきれない。
 
 Compiler が成功を返した関数はキャッシュ枠が 0 個でもこのルールを通る。コンパイル断念は [no-bailout](#no-bailout)、明示的な除外は [no-compiler-opt-out](#no-compiler-opt-out) が報告する。
 
