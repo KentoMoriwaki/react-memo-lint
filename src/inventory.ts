@@ -1,7 +1,7 @@
-import type { Project } from "./project.js";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { SymbolFlags, type Program, type Symbol } from "typescript/sync";
 import { componentName, hookName } from "./ast.js";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 
 type Candidate =
   | ts.ArrowFunction
@@ -39,7 +39,7 @@ function isWrapper(node: ts.Node) {
     ts.isParenthesizedExpression(node) ||
     ts.isAsExpression(node) ||
     ts.isSatisfiesExpression(node) ||
-    ts.isTypeAssertionExpression(node) ||
+    ts.isTypeAssertion(node) ||
     ts.isExpressionWithTypeArguments(node) ||
     ts.isNonNullExpression(node)
   );
@@ -85,7 +85,7 @@ function bindingName(expression: ts.Node) {
 }
 
 function functionName(node: Candidate, expression = bindingExpression(node)) {
-  const own = node.name && nameOf(node.name);
+  const own = !ts.isArrowFunction(node) && node.name ? nameOf(node.name) : undefined;
   const binding = bindingName(expression);
   // A hook binding can give a non-hook implementation its React role.
   if (hookName(binding)) return binding;
@@ -104,7 +104,7 @@ function optsOut(statements: readonly ts.Statement[]) {
 // The Compiler doesn't log functions it didn't select. Enumerate candidates
 // independently from naming, JSX and hook usage, and references as JSX tags.
 // TypeScript symbol resolution covers imported components, aliases and null-only renders.
-export function targetsIn(program: ts.Program, filename: string) {
+export function targetsIn(program: Program, filename: string) {
   const targets = new Map<string, Target>();
   const source = program.getSourceFile(filename);
   if (!source) throw new Error(`Compiler inventory could not read: ${filename}`);
@@ -132,19 +132,30 @@ export function targetsIn(program: ts.Program, filename: string) {
     });
   }
 
-  const checker = program.getTypeChecker();
-  function resolveSymbol(node: ts.Node) {
-    let symbol = checker.getSymbolAtLocation(node);
-    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    return symbol;
+  const checker = program.getProject().checker;
+  // Queries cross the process boundary. Resolve a file's references together,
+  // then follow any further aliases found in the declarations in the next batch.
+  type Lookup = { node: ts.Node; accept: (symbol: Symbol | undefined) => void };
+  let lookups: Lookup[] = [];
+  const aliases = new Map<Symbol, Symbol>();
+  function lookup(node: ts.Node, accept: Lookup["accept"]) {
+    lookups.push({ node, accept });
+  }
+  function resolveBatch() {
+    const batch = lookups;
+    lookups = [];
+    const symbols = checker.getSymbolAtLocation(batch.map(({ node }) => node));
+    for (const [i, { accept }] of batch.entries()) {
+      const symbol = symbols[i];
+      if (symbol && symbol.flags & SymbolFlags.Alias) {
+        if (!aliases.has(symbol)) aliases.set(symbol, checker.getAliasedSymbol(symbol));
+        accept(aliases.get(symbol));
+      } else accept(symbol);
+    }
   }
   // A binding can resolve to several implementations. Visit every possible
   // value, including aliases across modules, but never revisit a symbol in a cycle.
-  function addImplementations(
-    expression: ts.Node,
-    name?: string,
-    seen = new Set<ts.Symbol>(),
-  ): void {
+  function addImplementations(expression: ts.Node, name?: string, seen = new Set<Symbol>()): void {
     const node = unwrap(expression);
     if (isFunction(node)) return add(node, name);
     const choices = branches(node);
@@ -159,19 +170,22 @@ export function targetsIn(program: ts.Program, filename: string) {
     )
       return addImplementations(node.arguments[0], name, seen);
     if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return;
-    const symbol = resolveSymbol(node);
-    if (!symbol || seen.has(symbol)) return;
-    seen.add(symbol);
-    for (const declaration of symbol.declarations ?? []) {
-      if (isFunction(declaration)) add(declaration, name);
-      else if (
-        (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
-        declaration.initializer
-      )
-        addImplementations(declaration.initializer, name, seen);
-      else if (ts.isExportAssignment(declaration))
-        addImplementations(declaration.expression, name, seen);
-    }
+    lookup(node, (symbol) => {
+      if (!symbol || seen.has(symbol)) return;
+      seen.add(symbol);
+      for (const handle of symbol.declarations) {
+        const declaration = handle.resolve();
+        if (!declaration) continue;
+        if (isFunction(declaration)) add(declaration, name);
+        else if (
+          (ts.isVariableDeclaration(declaration) || ts.isPropertyAssignment(declaration)) &&
+          declaration.initializer
+        )
+          addImplementations(declaration.initializer, name, seen);
+        else if (ts.isExportAssignment(declaration))
+          addImplementations(declaration.expression, name, seen);
+      }
+    });
   }
   function visit(node: ts.Node) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -185,8 +199,7 @@ export function targetsIn(program: ts.Program, filename: string) {
     }
     if (
       (ts.isExportSpecifier(node) || ts.isImportSpecifier(node)) &&
-      !node.isTypeOnly &&
-      !node.parent.parent.isTypeOnly
+      !ts.isTypeOnlyImportOrExportDeclaration(node)
     ) {
       const name = nameOf(node.name);
       if (hookName(name) || (ts.isExportSpecifier(node) && componentName(name)))
@@ -206,7 +219,7 @@ export function targetsIn(program: ts.Program, filename: string) {
         (ts.isFunctionDeclaration(node) &&
           node.modifiers?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
       let reactLike = false;
-      function scan(child: ts.Node) {
+      const scan = (child: ts.Node) => {
         if (ts.isFunctionLike(child)) return;
         if (
           component &&
@@ -215,68 +228,36 @@ export function targetsIn(program: ts.Program, filename: string) {
           reactLike = true;
         if (ts.isCallExpression(child)) {
           const called = nameOf(child.expression);
-          const symbol = resolveSymbol(child.expression);
-          const resolved = symbol?.name;
-          // Connect's server.middlewares.use registers a Vite middleware, not a React hook.
-          const middleware =
-            resolved === "use" &&
-            ts.isPropertyAccessExpression(child.expression) &&
-            symbol?.declarations?.some((d) =>
-              /[/\\]node_modules[/\\]vite[/\\]/.test(d.getSourceFile().fileName),
+          lookup(child.expression, (symbol) => {
+            const resolved = symbol?.name;
+            // Connect's server.middlewares.use registers a Vite middleware, not a React hook.
+            const middleware =
+              resolved === "use" &&
+              ts.isPropertyAccessExpression(child.expression) &&
+              symbol?.declarations?.some((d) => /[/\\]node_modules[/\\]vite[/\\]/.test(d.path));
+            const testAPI = symbol?.declarations?.some((declaration) =>
+              /[/\\]node_modules[/\\](?:vitest|@vitest|playwright|@playwright)[/\\]/.test(
+                declaration.path,
+              ),
             );
-          const testAPI = symbol?.declarations?.some((declaration) =>
-            /[/\\]node_modules[/\\](?:vitest|@vitest|playwright|@playwright)[/\\]/.test(
-              declaration.getSourceFile().fileName,
-            ),
-          );
-          if (
-            (!middleware && !testAPI && (hookName(called) || hookName(resolved))) ||
-            (component && (called === "createElement" || resolved === "createElement"))
-          )
-            reactLike = true;
+            if (
+              (!middleware && !testAPI && (hookName(called) || hookName(resolved))) ||
+              (component && (called === "createElement" || resolved === "createElement"))
+            )
+              add(node, wrapped ?? name);
+          });
         }
-        if (!reactLike) ts.forEachChild(child, scan);
-      }
+        if (!reactLike) child.forEachChild(scan);
+      };
       if (hookName(name) || componentName(name)) add(node, name);
       else {
         scan(node.body);
         if (reactLike) add(node, wrapped ?? name);
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(source);
+  while (lookups.length) resolveBatch();
   return [...targets.values()];
-}
-
-export type Config = Pick<ts.ParsedCommandLine, "fileNames" | "options" | "projectReferences"> & {
-  path: string;
-};
-const configs = new Map<string, Config>();
-function readConfig(path: string): Config {
-  if (configs.has(path)) return configs.get(path)!;
-  const fail = (errors: ts.Diagnostic[]) => {
-    throw new Error(
-      errors.map((e) => ts.flattenDiagnosticMessageText(e.messageText, "\n")).join("\n"),
-    );
-  };
-  const { config, error } = ts.readConfigFile(path, (file) => ts.sys.readFile(file));
-  if (error) fail([error]);
-  const parsed = ts.parseJsonConfigFileContent(config, ts.sys, dirname(path));
-  if (parsed.errors.length) fail(parsed.errors);
-  const { fileNames, options, projectReferences } = parsed;
-  const result = { path, fileNames, options, projectReferences };
-  configs.set(path, result);
-  return result;
-}
-
-/** The tsconfig that lists the file, or else the closest one above it. */
-export function configFor(project: Project, file: string): Config | undefined {
-  const candidates = project.tsconfig.map(readConfig);
-  return (
-    candidates.find(({ fileNames }) => fileNames.includes(file)) ??
-    candidates
-      .filter(({ path }) => file.startsWith(dirname(path) + "/"))
-      .sort((a, b) => b.path.length - a.path.length)[0]
-  );
 }

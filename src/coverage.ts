@@ -1,9 +1,11 @@
-import type { Config, Target } from "./inventory.js";
+import { API } from "typescript/sync";
+import { createFileSystemLayer } from "typescript/fs";
+import type { Target } from "./inventory.js";
 import type { Project } from "./project.js";
 import type { EventLocation } from "./compile.js";
 import { unselectedTargets } from "./compile.js";
-import { configFor, targetsIn } from "./inventory.js";
-import { loadProgram } from "./types.js";
+import { targetsIn } from "./inventory.js";
+import { configFor, programOptions, readConfigs, type Config } from "./types.js";
 
 export interface BuildInput {
   source: string;
@@ -13,18 +15,25 @@ export interface BuildInput {
 // Wait for all transforms so each Program sees earlier plugins' changes,
 // including those in modules imported before their own transform ran.
 export function checkCoverage(project: Project, inputs: ReadonlyMap<string, BuildInput>) {
+  using api = new API();
+  const configs = readConfigs(api, project);
   const groups = new Map<Config | undefined, string[]>();
   const locations = new Map<string, EventLocation[]>();
   for (const [file, input] of inputs) {
-    const config = configFor(project, file);
+    const config = configFor(configs, file);
     if (!groups.has(config)) groups.set(config, []);
     groups.get(config)!.push(file);
     locations.set(file, input.locations);
   }
 
   const targets = new Map<string, Target>();
-  for (const [config, files] of groups) {
-    const program = loadProgram(config, files, undefined, (path) => inputs.get(path)?.source);
+  const entries = [...groups];
+  using snapshot = api.createSnapshot({
+    fileSystem: createFileSystemLayer([...inputs].map(([file, { source }]) => [file, source])),
+    createPrograms: entries.map(([config, files]) => programOptions(config, files)),
+  });
+  for (const [i, program] of snapshot.operation.createdPrograms.entries()) {
+    const [, files] = entries[i];
     for (const file of files) {
       for (const target of targetsIn(program, file)) {
         // Several JSX tags may refer to the same implementation in another module.

@@ -7,7 +7,7 @@ React Compiler は、コンパイルに成功しても、hook をまたぐ値の
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
 
-Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 5.9〜6。
+Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 7.1 以上 8 未満。
 
 ## 導入
 
@@ -88,6 +88,12 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### v0.3.1 から v0.4.0 への移行
+
+1. `devDependencies` の `typescript` を `>=7.1 <8` に更新する。Oxlint と Vite のビルドは [TypeScript 7.1 のネイティブ API](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) を使う。TypeScript 7.0 以前を使うプロジェクトでは、TypeScript 5.9〜6 と v0.3.1 の組み合わせを維持する。
+2. `react-memo-lint` の URL を v0.4.0 の `react-memo-lint-0.4.0.tgz` に変更してロックファイルを更新する。TypeScript のプラットフォーム別バイナリが必要なため、インストール時は optional dependencies を有効にする。
+3. `npx tsc --version` で 7.1 以上を確認し、`npx oxlint` と `npx vite build` を実行する。`react-memo.config.json` の変更は不要。既存の tsconfig に TypeScript 7 で廃止されたオプションがある場合は更新する。
 
 ### v0.3.0 から v0.3.1 への更新
 

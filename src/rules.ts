@@ -1,8 +1,8 @@
 import type { Context, CreateRule, Definition } from "@oxlint/plugins";
 import type { Node, MaybeNode, FunctionNode } from "./ast.js";
-import { expressionType } from "./types.js";
+import { expressionTypes } from "./types.js";
 import { suppressesReact } from "./suppression.js";
-import ts from "typescript";
+import { TypeFlags } from "typescript/sync";
 import {
   componentName,
   definition,
@@ -50,19 +50,21 @@ const noLintSuppression = rule(
   }),
 );
 
-function isRef(context: Context, expression: MaybeNode, seen = new Set<Node>()): boolean {
+function isRef(context: Context, expression: Node): boolean {
   const source = context.sourceCode;
-  expression = unwrap(expression);
-  if (!expression || seen.has(expression)) return false;
-  seen.add(expression);
-  const type = expressionType(context, expression);
-  if (["RefObject", "MutableRefObject"].includes(type?.getSymbol()?.name ?? "")) return true;
-  if (expression.type === "CallExpression") return reactAPI(source, expression.callee) === "useRef";
-  const def = definition(source, expression);
-  return (
-    def?.type === "Variable" &&
-    def.node.id.type === "Identifier" &&
-    isRef(context, def.node.init, seen)
+  const aliases = new Set<Node>();
+  let node: MaybeNode = unwrap(expression);
+  while (node && !aliases.has(node)) {
+    if (node.type === "CallExpression" && reactAPI(source, node.callee) === "useRef") return true;
+    aliases.add(node);
+    const def = definition(source, node);
+    if (def?.type !== "Variable" || def.node.id.type !== "Identifier") break;
+    node = unwrap(def.node.init);
+  }
+  const nodes = [...aliases];
+  const typeOf = expressionTypes(context, nodes);
+  return nodes.some((n) =>
+    ["RefObject", "MutableRefObject"].includes(typeOf(n)?.getSymbol()?.name ?? ""),
   );
 }
 
@@ -132,7 +134,9 @@ const noEffectDerivedDependencies = rule(
   },
 );
 
-function isPrimitive(context: Context, expression: Node) {
+type TypeOf = ReturnType<typeof expressionTypes>;
+
+function isPrimitive(typeOf: TypeOf, expression: Node) {
   expression = unwrap(expression);
   if (expression.type === "Literal") return !("regex" in expression && expression.regex);
   if (expression.type === "TemplateLiteral") return true;
@@ -142,23 +146,26 @@ function isPrimitive(context: Context, expression: Node) {
   )
     return true;
   if (expression.type === "BinaryExpression") return true;
-  const type = expressionType(context, expression);
+  const type = typeOf(expression);
   if (!type) return false;
   const primitive =
-    ts.TypeFlags.StringLike |
-    ts.TypeFlags.NumberLike |
-    ts.TypeFlags.BooleanLike |
-    ts.TypeFlags.BigIntLike |
-    ts.TypeFlags.ESSymbolLike |
-    ts.TypeFlags.Null |
-    ts.TypeFlags.Undefined |
-    ts.TypeFlags.Void |
-    ts.TypeFlags.Never;
-  return (type.isUnion() ? type.types : [type]).every((part) => (part.flags & primitive) !== 0);
+    TypeFlags.StringLike |
+    TypeFlags.NumberLike |
+    TypeFlags.BooleanLike |
+    TypeFlags.BigIntLike |
+    TypeFlags.ESSymbolLike |
+    TypeFlags.Null |
+    TypeFlags.Undefined |
+    TypeFlags.Void |
+    TypeFlags.Never;
+  return (type.isUnionType() ? type.getTypes() : [type]).every(
+    (part) => (part.flags & primitive) !== 0,
+  );
 }
 
 function existingOrPrimitive(
   context: Context,
+  typeOf: TypeOf,
   expression: MaybeNode,
   callback: FunctionNode,
   seen = new Set<Node>(),
@@ -166,11 +173,13 @@ function existingOrPrimitive(
   expression = unwrap(expression);
   if (!expression || seen.has(expression)) return false;
   seen.add(expression);
-  if (isPrimitive(context, expression)) return true;
+  if (isPrimitive(typeOf, expression)) return true;
   if (expression.type === "Identifier") {
     const def = definition(context.sourceCode, expression);
     if (def?.type === "Variable" && enclosingFunction(context.sourceCode, def.node) === callback) {
-      return !derivedBinding(def) && existingOrPrimitive(context, def.node.init, callback, seen);
+      return (
+        !derivedBinding(def) && existingOrPrimitive(context, typeOf, def.node.init, callback, seen)
+      );
     }
     if (
       def?.type === "FunctionName" &&
@@ -180,18 +189,20 @@ function existingOrPrimitive(
     return true;
   }
   if (expression.type === "MemberExpression") {
-    return existingOrPrimitive(context, expression.object, callback, seen);
+    return existingOrPrimitive(context, typeOf, expression.object, callback, seen);
   }
   if (expression.type === "ConditionalExpression" || expression.type === "LogicalExpression") {
     return (
       existingOrPrimitive(
         context,
+        typeOf,
         expression.type === "ConditionalExpression" ? expression.consequent : expression.left,
         callback,
         new Set(seen),
       ) &&
       existingOrPrimitive(
         context,
+        typeOf,
         expression.type === "ConditionalExpression" ? expression.alternate : expression.right,
         callback,
         new Set(seen),
@@ -202,7 +213,7 @@ function existingOrPrimitive(
   // reference-returning calls may allocate and are moved to the Item.
   if (expression.type === "CallExpression" && expression.callee.type === "MemberExpression") {
     const { callee } = expression;
-    const type = expressionType(context, callee.object);
+    const type = typeOf(callee.object);
     const name = type?.getSymbol()?.name;
     const method = propertyName(callee);
     if (
@@ -210,7 +221,7 @@ function existingOrPrimitive(
       (["Array", "ReadonlyArray"].includes(name ?? "") &&
         ["at", "find", "findLast"].includes(method ?? ""))
     ) {
-      return existingOrPrimitive(context, callee.object, callback, seen);
+      return existingOrPrimitive(context, typeOf, callee.object, callback, seen);
     }
   }
   return false;
@@ -221,6 +232,7 @@ const noUnstableJsxMapProps = rule(
   (context) => {
     const source = context.sourceCode;
     const report = (node: Node) => context.report({ node, messageId: "violation" });
+    const props: { node: Node; value: Node; callback: FunctionNode }[] = [];
     function checkReturn(expression: MaybeNode, callback: FunctionNode, seen = new Set<Node>()) {
       expression = unwrap(expression);
       if (!expression || seen.has(expression)) return;
@@ -271,24 +283,29 @@ const noUnstableJsxMapProps = rule(
             : attr.value?.type === "JSXExpressionContainer"
               ? attr.value.expression
               : undefined;
-        if (
-          value &&
-          !["JSXElement", "JSXFragment"].includes(value.type) &&
-          !existingOrPrimitive(context, value, callback)
-        )
-          report(attr);
+        if (value && !["JSXElement", "JSXFragment"].includes(value.type))
+          props.push({ node: attr, value: unwrap(value), callback });
       }
       for (const child of expression.children) {
         if (
           child.type === "JSXExpressionContainer" &&
           child.expression.type !== "JSXEmptyExpression" &&
-          !["JSXElement", "JSXFragment"].includes(child.expression.type) &&
-          !existingOrPrimitive(context, child.expression, callback)
+          !["JSXElement", "JSXFragment"].includes(child.expression.type)
         )
-          report(child);
+          props.push({ node: child, value: unwrap(child.expression), callback });
       }
     }
     return {
+      "Program:exit"() {
+        if (!props.length) return;
+        const typeOf = expressionTypes(
+          context,
+          props.map((prop) => prop.value),
+        );
+        for (const { node, value, callback } of props) {
+          if (!existingOrPrimitive(context, typeOf, value, callback)) report(node);
+        }
+      },
       CallExpression(node) {
         if (node.callee.type !== "MemberExpression" || propertyName(node.callee) !== "map") return;
         let callback: MaybeNode = unwrap(node.arguments[0]);
