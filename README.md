@@ -9,6 +9,23 @@ React Compiler は、コンパイルに成功しても、hook をまたぐ値の
 
 Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 7.1 以上 8 未満。
 
+## ファイル単体の解析 API
+
+v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。
+
+```ts
+import { analyzeSource } from "react-memo-lint/analysis";
+
+const result = analyzeSource(filename, source);
+if (result.status === "ok") {
+  for (const fn of result.functions) {
+    if (fn.status === "compiled") console.log(fn.start, fn.dropped, fn.computations);
+  }
+}
+```
+
+`functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
+
 ## 導入
 
 [Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。
@@ -88,6 +105,10 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### v0.4.0 から v0.5.0 への更新
+
+`devDependencies` の URL を [react-memo-lint-0.5.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.0/react-memo-lint-0.5.0.tgz) に変更し、ロックファイルを更新する。既存の Oxlint と Vite の設定はそのまま使える。
 
 ### v0.3.1 から v0.4.0 への移行
 

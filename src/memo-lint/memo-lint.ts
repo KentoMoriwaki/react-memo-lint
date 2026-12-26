@@ -72,6 +72,7 @@ export interface Finding {
   kind?: string;
   file?: string | null;
   function?: string | null;
+  functionLoc?: Position | null;
   loc?: Position | null;
   message: string;
   facts?: Record<string, unknown> & {
@@ -181,7 +182,12 @@ function droppedMemoFindings(
     values: [...f.values],
     hooks: f.hooks.map((h) => at(h.name, h.loc)),
   };
-  const base = { rule: "no-dropped-memoization" as const, file: f.file, function: f.function };
+  const base = {
+    rule: "no-dropped-memoization" as const,
+    file: f.file,
+    function: f.function,
+    functionLoc: f.functionLoc,
+  };
 
   // 値ではなく、書き方の形で決まるもの
   const loopUse = f.hooks.find((h) => h.name === "use" && inLoop(h.loc));

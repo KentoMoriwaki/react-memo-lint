@@ -6,10 +6,18 @@ import type { Finding } from "./memo-lint/memo-lint.js";
 import { SourceMap } from "node:module";
 import { parseSync, traverse } from "@babel/core";
 import { hookName } from "./ast.js";
+import { parserPluginsFor } from "./memo-lint/detector.js";
 
 type Fn = NodePath<t.Function>;
 type Success = Extract<CompilerEvent, { kind: "CompileSuccess" }>;
 interface Row {
+  endLine: number;
+  guardId: number | null;
+  unit: "value" | "function" | "jsx" | "return" | "conditional" | "expression";
+  inputs: (string | number)[];
+  initialOnly: boolean;
+  start: number;
+  condition: string | null;
   name: string;
   line: number;
   kind: "cache" | "hook" | "read";
@@ -25,9 +33,7 @@ export function parse(filename: string, source: string) {
     filename,
     babelrc: false,
     configFile: false,
-    parserOpts: {
-      plugins: filename.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
-    },
+    parserOpts: { plugins: parserPluginsFor(filename) },
   })!;
 }
 
@@ -215,8 +221,15 @@ function readNames(
   return [...names];
 }
 
-export function inspect(fn: Fn, compiled: Fn, success: Success) {
+export function inspect(
+  fn: Fn,
+  compiled: Fn,
+  success: Success,
+  { intrinsicJsx = false, expressions = false } = {},
+) {
   const { guards, producers } = cacheBlocks(compiled, success);
+  const sourceExpressions = new Map<string, NodePath<t.Expression>>();
+  const comparedResults = new Map<number, NodePath>();
   const original = new Map<number, { name: string; path: NodePath }>(),
     returns = new Map<number, NodePath>(),
     tags = new Map<number, NodePath<t.JSXOpeningElement>>();
@@ -238,7 +251,14 @@ export function inspect(fn: Fn, compiled: Fn, success: Success) {
       returns.set(p.node.start!, p);
     },
   });
+  // Include nested functions here: a callback can itself be cached.
   fn.traverse({
+    Expression(p) {
+      if (!expressions || p.node.start == null) return;
+      // Keep the outer expression when e.g. a + b and a + b === c share a start.
+      const key = p.node.type + ":" + p.node.start;
+      if (!sourceExpressions.has(key)) sourceExpressions.set(key, p);
+    },
     JSXOpeningElement(p) {
       tags.set(p.node.start!, p);
     },
@@ -267,6 +287,29 @@ export function inspect(fn: Fn, compiled: Fn, success: Success) {
     }
     return guards.get(producer.guard)!.flatMap((dep) => dependencies(dep, next));
   }
+  // A generated temporary can alias a cached result or hold an expression
+  // evaluated before the guard. Only deps should expand it into its dependencies.
+  function comparisonInputs(test: NodePath, seen = new Set<Binding>()): (string | number)[] {
+    if (!test.isIdentifier()) return dependencies(test);
+    const binding = test.scope.getBinding(test.node.name);
+    if (!binding || originalName(binding) || seen.has(binding)) return dependencies(test);
+    const producer = producers.get(binding);
+    const id = producer?.guard.node.start;
+    if (producer && id != null) {
+      if (expressions) comparedResults.set(id, producer.statement);
+      return [id];
+    }
+    if (!binding.path.isVariableDeclarator()) return dependencies(test);
+    const init = binding.path.get("init");
+    if (!init.node) return dependencies(test);
+    if (init.isIdentifier()) return comparisonInputs(init, seen.add(binding));
+    if (init.isCallExpression() && init.get("callee").isIdentifier())
+      return [init.get("callee").toString() + "(…)"];
+    // Oxc often maps the declaration to the original expression.
+    const start = init.node.loc?.start ?? binding.path.parent.loc?.start;
+    const expression = start && sourceExpressions.get(init.node.type + ":" + start.index);
+    return [(expression ?? init).toString()];
+  }
   const rows: Row[] = [];
   function add(
     name: string,
@@ -294,14 +337,30 @@ export function inspect(fn: Fn, compiled: Fn, success: Success) {
         ? readNames(input, fn)
         : [];
     const kind = guard ? "cache" : hook ? "hook" : "read";
-    const generated = [
-      guard?.isIfStatement() && "if (" + guard.get("test").toString() + ")",
-      path.toString(),
-      alias?.toString(),
-    ]
+    const inputs = tests?.flatMap((test) => comparisonInputs(test)) ?? [];
+    const condition = guard?.isIfStatement() ? guard.get("test").toString() : null;
+    const generated = [condition && "if (" + condition + ")", path.toString(), alias?.toString()]
       .filter(Boolean)
       .join("\n");
+    const span = originalPath.isJSXOpeningElement() ? originalPath.parentPath : originalPath;
     rows.push({
+      guardId: guard?.node.start ?? null,
+      inputs: [...new Set(inputs)],
+      initialOnly: tests?.length === 0,
+      endLine: span.node.loc?.end.line ?? location.start.line,
+      unit: input?.isFunction()
+        ? "function"
+        : originalPath.isJSXOpeningElement() || originalPath.isJSXFragment()
+          ? "jsx"
+          : name === "return"
+            ? "return"
+            : originalPath.isConditionalExpression()
+              ? "conditional"
+              : originalPath.isExpression()
+                ? "expression"
+                : "value",
+      start: location.start.index,
+      condition,
       name,
       line: location.start.line,
       kind,
@@ -359,7 +418,8 @@ export function inspect(fn: Fn, compiled: Fn, success: Success) {
     const tag = tags.get(path.node.loc.start.index);
     if (!tag?.node.loc || !site.findParent((parent) => guards.has(parent))) return;
     const name = tag.get("name").toString();
-    if (/^[A-Z]/.test(name)) add("<" + name + ">", tag.node.loc, tag, path, undefined, site);
+    if (intrinsicJsx || /^[A-Z]/.test(name))
+      add("<" + name + ">", tag.node.loc, tag, path, undefined, site);
   }
   // The Compiler moves a closure to a module function that takes the captured
   // values and returns it. Its JSX depends on the call that passes them.
@@ -378,7 +438,52 @@ export function inspect(fn: Fn, compiled: Fn, success: Success) {
     JSXOpeningElement: (path) => addJSX(path),
     CallExpression: (path) => outlined(path, path, new Set()),
   });
-  return rows.sort((a, b) => a.line - b.line);
+  // A guard can cache a whole expression even when its JSX descendants
+  // were mapped first. Keep independent guards and disjoint source sites.
+  const sites = new Map<number, Row[]>();
+  for (const row of rows) {
+    if (row.guardId == null) continue;
+    const group = sites.get(row.guardId) ?? [];
+    group.push(row);
+    sites.set(row.guardId, group);
+  }
+  const covered = new Set<Row>();
+  // Oxc often maps the assignment target (not the RHS) to the expression.
+  // Adding a row can reveal another producer, so visit the map in insertion order.
+  for (const [id, statement] of comparedResults) {
+    if (!statement.isExpressionStatement()) continue;
+    const assignment = statement.get("expression");
+    if (!assignment.isAssignmentExpression({ operator: "=" })) continue;
+    const { left, right } = assignment.node;
+    const start = right.loc?.start ?? left.loc?.start;
+    if (!start) continue;
+    const expression = sourceExpressions.get(right.type + ":" + start.index);
+    if (!expression?.node.loc) continue;
+    const existing = sites.get(id);
+    if (existing) {
+      if (
+        !expression.isConditionalExpression() &&
+        !expression.isLogicalExpression() &&
+        !expression.isFunction() &&
+        !expression.isJSXFragment()
+      )
+        continue;
+      const { start, end } = expression.node.loc;
+      const children = existing.filter(
+        (row) => row.unit === "jsx" && start.index <= row.start && row.start < end.index,
+      );
+      if (!children.length) continue;
+      for (const child of children) covered.add(child);
+    }
+    const name = expression.toString().replace(/\s+/g, " ");
+    add(
+      name.length > 48 ? name.slice(0, 47) + "…" : name,
+      expression.node.loc,
+      expression,
+      statement,
+    );
+  }
+  return rows.filter((row) => !covered.has(row)).sort((a, b) => a.line - b.line);
 }
 
 function rootName(name: string) {
