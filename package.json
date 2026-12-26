@@ -15,7 +15,8 @@
     "dist/**/*.js",
     "dist/index.d.ts",
     "dist/vite.d.ts",
-    "dist/oxlint.d.ts"
+    "dist/oxlint.d.ts",
+    "dist/analysis.d.ts"
   ],
   "type": "module",
   "exports": {
@@ -32,7 +33,11 @@
       "default": "./dist/vite.js"
     },
     "./react-memo.schema.json": "./react-memo.schema.json",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./analysis": {
+      "types": "./dist/analysis.d.ts",
+      "default": "./dist/analysis.js"
+    }
   },
   "scripts": {
     "fmt": "oxfmt",
