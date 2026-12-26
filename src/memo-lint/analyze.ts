@@ -1,10 +1,9 @@
 import type { Compilation } from "../compile.js";
 import type { Project } from "../project.js";
 import babel from "@babel/core";
-import { explainDropped } from "../inspect.js";
+import { explainDropped, parse } from "../inspect.js";
 import { suppressesReact } from "../suppression.js";
 import { version } from "../version.js";
-import { parserPluginsFor } from "./detector.js";
 import { createMemoLint } from "./memo-lint.js";
 import { replay } from "./replay.js";
 
@@ -34,13 +33,7 @@ export function analyze(
   { vite = false } = {},
 ) {
   let ast: babel.types.File | undefined;
-  const astFor = () =>
-    (ast ??= babel.parseSync(text, {
-      filename,
-      babelrc: false,
-      configFile: false,
-      parserOpts: { plugins: parserPluginsFor(filename) },
-    })!);
+  const astFor = () => (ast ??= parse(filename, text));
   const lint = createMemoLint({
     babel,
     contracts: project?.contracts,

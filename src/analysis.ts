@@ -16,7 +16,7 @@ export interface DroppedDiagnostic {
 export interface Computation {
   /** Identity within this function. */
   guardId: number;
-  /** Strings are source inputs. Numbers refer to other guards in this function. */
+  /** Compared expressions or IDs of other guards in this function. */
   inputs: (string | number)[];
   initialOnly: boolean;
   unit: "value" | "function" | "jsx" | "return" | "conditional" | "expression";
@@ -27,6 +27,7 @@ export interface Computation {
   condition: string;
   name: string;
   line: number;
+  /** Source dependencies expanded through generated temporaries. */
   deps: string[];
 }
 export type FunctionAnalysis = {
@@ -178,13 +179,7 @@ export function analyzeSource(filename: string, source: string): Analysis {
   }
   if (hasCompiled) {
     try {
-      // inspect's parser enables JSX for .tsx files.
-      addComputations(
-        /\.[cm]?jsx?$/i.test(filename) ? filename + ".tsx" : filename,
-        source,
-        result,
-        functions,
-      );
+      addComputations(filename, source, result, functions);
     } catch {
       // A missing source map or unsupported syntax must not hide Compiler outcomes.
     }

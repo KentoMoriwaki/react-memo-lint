@@ -6,6 +6,7 @@ import type { Finding } from "./memo-lint/memo-lint.js";
 import { SourceMap } from "node:module";
 import { parseSync, traverse } from "@babel/core";
 import { hookName } from "./ast.js";
+import { parserPluginsFor } from "./memo-lint/detector.js";
 
 type Fn = NodePath<t.Function>;
 type Success = Extract<CompilerEvent, { kind: "CompileSuccess" }>;
@@ -32,9 +33,7 @@ export function parse(filename: string, source: string) {
     filename,
     babelrc: false,
     configFile: false,
-    parserOpts: {
-      plugins: filename.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
-    },
+    parserOpts: { plugins: parserPluginsFor(filename) },
   })!;
 }
 
@@ -242,10 +241,6 @@ export function inspect(
     Function(p) {
       p.skip();
     },
-    Expression(p) {
-      if (expressions && p.node.start != null)
-        sourceExpressions.set(p.node.type + ":" + p.node.start, p);
-    },
     VariableDeclarator(p) {
       for (const id of Object.values(p.getBindingIdentifiers())) {
         names.set(id.start!, id.name);
@@ -256,7 +251,14 @@ export function inspect(
       returns.set(p.node.start!, p);
     },
   });
+  // Include nested functions here: a callback can itself be cached.
   fn.traverse({
+    Expression(p) {
+      if (!expressions || p.node.start == null) return;
+      // Keep the outer expression when e.g. a + b and a + b === c share a start.
+      const key = p.node.type + ":" + p.node.start;
+      if (!sourceExpressions.has(key)) sourceExpressions.set(key, p);
+    },
     JSXOpeningElement(p) {
       tags.set(p.node.start!, p);
     },
@@ -285,6 +287,29 @@ export function inspect(
     }
     return guards.get(producer.guard)!.flatMap((dep) => dependencies(dep, next));
   }
+  // A generated temporary can alias a cached result or hold an expression
+  // evaluated before the guard. Only deps should expand it into its dependencies.
+  function comparisonInputs(test: NodePath, seen = new Set<Binding>()): (string | number)[] {
+    if (!test.isIdentifier()) return dependencies(test);
+    const binding = test.scope.getBinding(test.node.name);
+    if (!binding || originalName(binding) || seen.has(binding)) return dependencies(test);
+    const producer = producers.get(binding);
+    const id = producer?.guard.node.start;
+    if (producer && id != null) {
+      if (expressions) comparedResults.set(id, producer.statement);
+      return [id];
+    }
+    if (!binding.path.isVariableDeclarator()) return dependencies(test);
+    const init = binding.path.get("init");
+    if (!init.node) return dependencies(test);
+    if (init.isIdentifier()) return comparisonInputs(init, seen.add(binding));
+    if (init.isCallExpression() && init.get("callee").isIdentifier())
+      return [init.get("callee").toString() + "(…)"];
+    // Oxc often maps the declaration to the original expression.
+    const start = init.node.loc?.start ?? binding.path.parent.loc?.start;
+    const expression = start && sourceExpressions.get(init.node.type + ":" + start.index);
+    return [(expression ?? init).toString()];
+  }
   const rows: Row[] = [];
   function add(
     name: string,
@@ -312,31 +337,7 @@ export function inspect(
         ? readNames(input, fn)
         : [];
     const kind = guard ? "cache" : hook ? "hook" : "read";
-    // Retain the identity of generated guards. Two equal-looking sets of
-    // inputs need not share a guard. A temporary can be another guard's output.
-    const inputs =
-      tests?.flatMap<string | number>((test) => {
-        if (test.isIdentifier()) {
-          const binding = test.scope.getBinding(test.node.name);
-          if (binding && !originalName(binding)) {
-            const producer = producers.get(binding);
-            const id = producer?.guard.node.start;
-            if (producer && id != null) {
-              if (expressions) comparedResults.set(id, producer.statement);
-              return [id];
-            }
-            // A call lifted out of the return object is compared by its result.
-            // Its arguments are not themselves the comparison operands.
-            if (binding.path.isVariableDeclarator()) {
-              const init = binding.path.get("init");
-              if (init.isCallExpression() && init.get("callee").isIdentifier()) {
-                return [init.get("callee").toString() + "(…)"];
-              }
-            }
-          }
-        }
-        return dependencies(test);
-      }) ?? [];
+    const inputs = tests?.flatMap((test) => comparisonInputs(test)) ?? [];
     const condition = guard?.isIfStatement() ? guard.get("test").toString() : null;
     const generated = [condition && "if (" + condition + ")", path.toString(), alias?.toString()]
       .filter(Boolean)
@@ -463,6 +464,7 @@ export function inspect(
       if (
         !expression.isConditionalExpression() &&
         !expression.isLogicalExpression() &&
+        !expression.isFunction() &&
         !expression.isJSXFragment()
       )
         continue;

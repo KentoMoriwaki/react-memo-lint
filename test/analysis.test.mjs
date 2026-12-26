@@ -176,3 +176,57 @@ test("a fragment with independently cached children does not group them together
   assert.notEqual(a.guardId, b.guardId);
   assert.deepEqual(rows.find((row) => row.name === "<main>").inputs, [a.guardId, b.guardId]);
 });
+
+test("JSX and TSX keep the same dropped diagnostics and cache mappings", () => {
+  const source = `import { useState } from "react";
+    function App({entries}) {
+      const files = canvasFiles(entries);
+      const [placed] = useState(0);
+      return <div>{layoutCards(files, placed)}</div>;
+    }`;
+  const jsx = analyzeSource("app.jsx", source).functions[0];
+  const tsx = analyzeSource("app.tsx", source).functions[0];
+  assert.equal(tsx.dropped.length, 1);
+  assert.deepEqual(jsx.dropped, tsx.dropped);
+  assert.ok(jsx.computations.some((row) => row.name === "<div>"));
+  assert.deepEqual(jsx.computations, tsx.computations);
+});
+
+test("a separately cached inline handler supplies the button's guard input", () => {
+  for (const handler of [
+    "() => onClick()",
+    "function () { return onClick() }",
+    "() => <Icon action={onClick}/>",
+    "useCallback(() => onClick(), [onClick])",
+  ]) {
+    const source = `function App({label,onClick}) {
+      return <button onClick={${handler}}>{label}</button>
+    }`;
+    const rows = analyzeSource("app.tsx", source).functions[0].computations;
+    const button = rows.find((row) => row.name === "<button>");
+    const callback = rows.find((row) => row.unit === "function");
+    assert.ok(callback, handler);
+    assert.equal(
+      callback.start,
+      source.indexOf(handler.startsWith("useCallback") ? "() =>" : handler),
+    );
+    assert.deepEqual(callback.inputs, ["onClick"]);
+    assert.notEqual(button.guardId, callback.guardId);
+    assert.deepEqual(button.inputs, ["label", callback.guardId]);
+  }
+});
+
+test("a lifted expression is compared by its result and keeps its dependencies", () => {
+  for (const [expression, deps] of [
+    ["a === b", ["a", "b"]],
+    ["a + b === c", ["a", "b", "c"]],
+    ["a?.x ?? b", ["a?.x", "b"]],
+    ["a.toUpperCase() === b", ["a", "b"]],
+  ]) {
+    const source = `function App({a,b,c}) { return <A selected={${expression}}/> }`;
+    const rows = analyzeSource("app.tsx", source).functions[0].computations;
+    const selected = rows.find((row) => row.name === "<A>");
+    assert.deepEqual(selected.inputs, [expression]);
+    assert.deepEqual(selected.deps, deps);
+  }
+});
