@@ -147,5 +147,5 @@ npm test
 
 ビルド時に `package.json` の `compiler` に固定した Compiler を fork の Release から取得し、ハッシュを確かめて `compiler/` に置く。Rust は要らない。
 
-- **リリース**: `package.json` の版を上げて main に入れ、同じ版の `v*` タグを push する。GitHub Actions が macOS と Linux でテストし、Compiler を同梱した tarball を Release に置く。
+- **リリース**: `package.json` の版を上げて main に入れ、同じ版の `v*` タグを push する。GitHub Actions が Linux でテストし、Compiler を同梱した tarball を Release に置く。
 - **Compiler の更新**: [fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) の `memo-ir` ブランチに本家の変更を取り込み、`memo-ir-v*` タグで Release を作ってから、ここの URL とハッシュを更新する。
