@@ -11,7 +11,7 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 
 ## ファイル単体の解析 API
 
-開発版の `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。v0.4.0 の Release tarball には未収録。
+v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。
 
 ```ts
 import { analyzeSource } from "react-memo-lint/analysis";
@@ -105,6 +105,10 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### v0.4.0 から v0.5.0 への更新
+
+`devDependencies` の URL を [react-memo-lint-0.5.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.0/react-memo-lint-0.5.0.tgz) に変更し、ロックファイルを更新する。既存の Oxlint と Vite の設定はそのまま使える。
 
 ### v0.3.1 から v0.4.0 への移行
 
