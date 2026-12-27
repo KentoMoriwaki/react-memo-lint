@@ -106,6 +106,10 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
+### v0.5.0 から v0.5.1 への更新
+
+Compiler がキャッシュした関数宣言が `analyzeSource` の `computations` から漏れる不具合を修正した。`devDependencies` の URL を [react-memo-lint-0.5.1.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.1/react-memo-lint-0.5.1.tgz) に変更し、ロックファイルを更新する。
+
 ### v0.4.0 から v0.5.0 への更新
 
 `devDependencies` の URL を [react-memo-lint-0.5.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.0/react-memo-lint-0.5.0.tgz) に変更し、ロックファイルを更新する。既存の Oxlint と Vite の設定はそのまま使える。
