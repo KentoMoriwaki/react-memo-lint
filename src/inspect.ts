@@ -236,16 +236,19 @@ export function inspect(
   const names = new Map(
     Object.values(fn.scope.bindings).map((b) => [b.identifier.start!, b.identifier.name]),
   );
+  function recordBinding(id: t.Identifier, path: NodePath) {
+    names.set(id.start!, id.name);
+    original.set(id.start!, { name: id.name, path });
+  }
   if (!fn.get("body").isBlockStatement()) returns.set(fn.node.body.start!, fn.get("body"));
   fn.traverse({
     Function(p) {
+      // The Compiler maps the generated variable back to the declaration's name.
+      if (p.isFunctionDeclaration() && p.node.id) recordBinding(p.node.id, p);
       p.skip();
     },
     VariableDeclarator(p) {
-      for (const id of Object.values(p.getBindingIdentifiers())) {
-        names.set(id.start!, id.name);
-        original.set(id.start!, { name: id.name, path: p });
-      }
+      for (const id of Object.values(p.getBindingIdentifiers())) recordBinding(id, p);
     },
     ReturnStatement(p) {
       returns.set(p.node.start!, p);

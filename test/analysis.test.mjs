@@ -112,6 +112,70 @@ test("guard identity, nesting and comparison inputs survive source mapping", () 
   ]);
 });
 
+test("a cached function declaration maps back from its generated alias", () => {
+  const source = `export function A({ id, onPick }: { id: string; onPick: (id: string) => void }) {
+    const [n, setN] = useState(0);
+    function pick() {
+      onPick(id);
+      setN(n + 1);
+    }
+    return <button onClick={pick}>{n}</button>;
+  }`;
+  const rows = analyzeSource("app.tsx", source).functions[0].computations;
+  const callbacks = rows.filter((row) => row.unit === "function");
+  assert.deepEqual(
+    callbacks.map((row) => row.name),
+    ["pick"],
+  );
+  const [pick] = callbacks;
+  assert.equal(pick.start, source.indexOf("pick()"));
+  assert.deepEqual([pick.line, pick.endLine], [3, 6]);
+  assert.deepEqual(pick.inputs, ["id", "n", "onPick"]);
+  assert.deepEqual(pick.deps, pick.inputs);
+  const button = rows.find((row) => row.name === "<button>");
+  assert.notEqual(pick.guardId, button.guardId);
+  assert.deepEqual(button.inputs, ["n", "pick"]);
+});
+
+test("shared guards include function declarations assigned directly or via a helper", () => {
+  for (const [declarations, shared] of [
+    [
+      `const handlers = [];
+      function closeEvent() { close(handlers); }`,
+      ["closeEvent", "retry"],
+    ],
+    [
+      `function closeEvent() { close(); }
+      const handlers = [];`,
+      ["retry"],
+    ],
+  ]) {
+    const source = `function Demo({mutations, name}) {
+      ${declarations}
+      function retry() { mutations.retry(closeEvent); }
+      handlers.push(closeEvent, retry);
+      return <X handlers={handlers} onClose={closeEvent} onRetry={retry} name={name}/>;
+    }`;
+    const rows = analyzeSource("demo.tsx", source).functions[0].computations;
+    const handlers = rows.find((row) => row.name === "handlers");
+    const callbacks = rows.filter((row) => row.unit === "function");
+    assert.deepEqual(
+      callbacks.map((row) => row.name),
+      ["closeEvent", "retry"],
+    );
+    const group = callbacks.filter((row) => row.guardId === handlers.guardId);
+    assert.deepEqual(
+      group.map((row) => row.name),
+      shared,
+    );
+    for (const row of group) {
+      assert.equal(row.condition, handlers.condition);
+      assert.deepEqual(row.inputs, ["mutations"]);
+      assert.deepEqual(row.deps, ["mutations"]);
+    }
+  }
+});
+
 test("a JSX label compares the conditional result separately from its inputs", () => {
   const source = `function Status({loading, current}) {
     return (
