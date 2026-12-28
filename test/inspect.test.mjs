@@ -41,6 +41,21 @@ test("inspect follows generated aliases and shared guards back to the source", (
   assert.throws(() => inspect(fn, compiled, { ...success, memoSlots: 0 }), /キャッシュ条件/);
 });
 
+test("scope inspection can omit code strings without changing comparisons", () => {
+  const { fn, compiled, success } = analyze(`
+    export function Demo({a,b}) {
+      const first = compute(a);
+      const second = calc(first,b);
+      return <X x={second}><Y x={second}/></X>
+    }`);
+  function facts(includeCode) {
+    const renderCalls = new Map();
+    const rows = inspect(fn, compiled, success, { expressions: true, includeCode, renderCalls });
+    return { renderCalls, rows: rows.map(({ source, generated, condition, ...row }) => row) };
+  }
+  assert.deepEqual(facts(false), facts(true));
+});
+
 test("hook arguments are reads, including the input before a generated temporary", () => {
   const { rows } = analyze(`function Demo({a,b}){
     const first=useSomething({a,b});
@@ -112,4 +127,46 @@ test("unselected, skipped and failed transforms have distinct diagnostics", () =
     /CompileSkip use no memo/,
   );
   assert.throws(() => analyze("function Demo({x}){x.a=3;return <X x={x}/>}"), /CompileError/);
+});
+test("revisiting an outer guard keeps the last compared output of a shared producer", () => {
+  const [fn] = functionsIn(
+    "fixture.tsx",
+    `
+    function Demo(x) {
+      left(x); right(x);
+      <A/>; <B/>; <C/>;
+    }`,
+    "Demo",
+  );
+  const [compiled] = functionsIn(
+    "fixture.tsx",
+    `
+    function Demo(x) {
+      const cache = alloc(3);
+      let a, b;
+      if (cache[0] !== x) { a = left(x); b = right(x); } else {}
+      if (cache[1] !== a) {
+        <A/>;
+        if (cache[2] !== b) { <B/>; } else {}
+        <C/>;
+      } else {}
+    }`,
+    "Demo",
+  );
+  // Simulate the source map for the two calls and three JSX sites.
+  const sites = fn.node.body.body.map((s) => s.expression.loc);
+  compiled.traverse({
+    enter({ node }) {
+      node.loc =
+        node.type === "JSXOpeningElement" ||
+        (node.type === "CallExpression" && node.callee.name !== "alloc")
+          ? sites.shift()
+          : null;
+    },
+  });
+  const rows = inspect(fn, compiled, { memoSlots: 3 }, { expressions: true });
+  assert.deepEqual(
+    rows.filter((r) => r.unit === "expression").map((r) => r.name),
+    ["left(x)"],
+  );
 });

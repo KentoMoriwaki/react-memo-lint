@@ -12,18 +12,22 @@ import type { Fn, Statement } from "./graph.js";
 import type { Cuts } from "./primitive.js";
 
 type Row = ReturnType<typeof inspect>[number];
-interface Observed {
+interface Candidate {
   fn: Fn;
   name: string;
   st: Statement[];
-  rows: Row[];
-  renderCalls: Map<number, string[]>;
   hir: MemoIR["hir"];
 }
-interface Plan {
-  before: Observed;
+interface Observed extends Candidate {
+  rows: Row[];
+  renderCalls: Map<number, string[]>;
+}
+interface Proposal {
   order: Statement[];
   cuts: Cuts;
+}
+interface Plan extends Proposal {
+  before: Observed;
 }
 interface Edit {
   range: [number, number];
@@ -31,57 +35,69 @@ interface Edit {
   loc: Position;
 }
 
-function observe(file: string, source: string, result: Compilation, findings?: Finding[]) {
+function candidates(
+  file: string,
+  source: string,
+  result: Compilation,
+  { findings, include }: { findings?: Finding[]; include?: (start: number) => boolean } = {},
+) {
   if (result.events.some((e) => e.kind === "TransformError")) return [];
   const events = new Map(
     result.events.filter((e) => e.kind === "CompileSuccess").map((e) => [e.fnLoc.start.index, e]),
   );
   if (!events.size) return [];
-  const dropped = (findings ?? analyze(file, source, result, undefined, { vite: true })).filter(
-    (f) => f.rule === "no-dropped-memoization",
-  );
-  const compiled = new Map<number, Fn>();
-  traverse(parseCompiled(file, source, result), {
-    Function(p) {
-      const id = nameOf(p);
-      if (id?.loc) compiled.set(id.loc.start.index, p);
-      p.skip();
-    },
-  });
-  const functions: Observed[] = [];
+  const dropped = findings
+    ? findings.filter((f) => f.rule === "no-dropped-memoization")
+    : analyze(file, source, result, undefined, { droppedOnly: true });
+  // The source and HIR suffice to propose edits. Only map the generated
+  // code if at least one function actually needs a comparison.
+  function compiledFunctions() {
+    const compiled = new Map<number, Fn>();
+    traverse(parseCompiled(file, source, result), {
+      Function(p) {
+        const id = nameOf(p);
+        if (id?.loc) compiled.set(id.loc.start.index, p);
+        p.skip();
+      },
+    });
+    return compiled;
+  }
+  let compiled: Map<number, Fn> | undefined;
+  const functions: (Candidate & { observe(): Observed | undefined })[] = [];
   traverse(parse(file, source), {
     Function(fn) {
       fn.skip();
+      if (include && !include(fn.node.start!)) return;
       const id = nameOf(fn),
-        event = events.get(fn.node.start!),
-        generated = id && compiled.get(id.start!);
-      if (
-        !id ||
-        !event?.memoIr ||
-        !generated ||
-        !fn.get("body").isBlockStatement() ||
-        nameOf(generated)?.name !== id.name
-      )
-        return;
+        event = events.get(fn.node.start!);
+      if (!id || !event?.memoIr || !fn.get("body").isBlockStatement()) return;
       const { line, column } = fn.node.loc!.start;
       if (dropped.some((d) => d.functionLoc?.line === line && d.functionLoc.column === column))
         return;
       const st = statements(fn);
       if (!st.some((s) => s.movable)) return;
-      const renderCalls = new Map<number, string[]>();
-      let rows: Row[];
-      try {
-        rows = inspect(fn, generated, event, {
-          intrinsicJsx: true,
-          expressions: true,
-          renderCalls,
-          includeCovered: true,
-        }).filter((r) => r.guardId !== null);
-      } catch (error) {
-        if (error instanceof InspectionError) return;
-        throw error;
-      }
-      functions.push({ fn, name: id.name, st, rows, renderCalls, hir: event.memoIr.hir });
+      const candidate = { fn, name: id.name, st, hir: event.memoIr.hir };
+      functions.push({
+        ...candidate,
+        observe() {
+          const generated = (compiled ??= compiledFunctions()).get(id.start!);
+          if (!generated || nameOf(generated)?.name !== id.name) return;
+          const renderCalls = new Map<number, string[]>();
+          try {
+            const rows = inspect(fn, generated, event, {
+              intrinsicJsx: true,
+              expressions: true,
+              renderCalls,
+              includeCovered: true,
+              includeCode: false,
+            }).filter((r) => r.guardId !== null);
+            return { ...candidate, rows, renderCalls };
+          } catch (error) {
+            if (error instanceof InspectionError) return;
+            throw error;
+          }
+        },
+      });
     },
   });
   return functions;
@@ -316,25 +332,30 @@ function suggestion({ before, order, cuts }: Plan, evidence: Evidence, fix: Edit
   return { name: before.name, moves, conversions, fix, ...evidence };
 }
 
-function proposals(file: string, source: string, before: Observed, orderOnly: boolean): Plan[] {
+function proposals(
+  file: string,
+  source: string,
+  before: Candidate,
+  orderOnly: boolean,
+): Proposal[] {
   const { st, hir } = before;
   const g = graph(st, hir);
   if (!g.ranges.length) return [];
-  const plans: Plan[] = [];
+  const plans: Proposal[] = [];
   if (!orderOnly) {
     const { order, captures } = delayClosures(st, g);
     const captured = primitiveCuts(file, source, before, captures);
-    if (captured.size) plans.push({ before, order, cuts: captured });
+    if (captured.size) plans.push({ order, cuts: captured });
     const cuts = primitiveCuts(
       file,
       source,
       before,
       new Set(g.mutations.filter(({ a, name }) => a.names.includes(name)).map((m) => m.name)),
     );
-    if (cuts.size) plans.push({ before, order: schedule(st, g, cuts), cuts });
+    if (cuts.size) plans.push({ order: schedule(st, g, cuts), cuts });
   }
   const order = schedule(st, g);
-  if (order.some((s, i) => s !== st[i])) plans.push({ before, order, cuts: new Map() });
+  if (order.some((s, i) => s !== st[i])) plans.push({ order, cuts: new Map() });
   return plans;
 }
 
@@ -418,6 +439,36 @@ function preserves(previous: Evidence, next: Evidence) {
   );
 }
 
+// Each function advances independently. A successful omission becomes
+// the baseline for its next trial, even if a neighbour failed its trial.
+function* minimize(source: string, plan: Plan, hasMoves: boolean): Generator<Plan, void, boolean> {
+  const cuts = new Map(plan.cuts);
+  for (const [s, { bindings }] of plan.cuts) {
+    for (const binding of bindings) {
+      if (!hasMoves && cuts.size === 1 && cuts.get(s)!.bindings.length === 1) break;
+      const current = cuts.get(s)!;
+      const rest = current.bindings.filter((b) => b !== binding);
+      if (rest.length) cuts.set(s, replacement(source, s, rest));
+      else cuts.delete(s);
+      if (!(yield { ...plan, cuts })) cuts.set(s, current);
+    }
+  }
+  if (!hasMoves) return;
+  const seen = new Set<string>();
+  let best = { ...plan, cuts };
+  for (;;) {
+    let improved = false;
+    for (const trial of smallerPlans(best, seen)) {
+      if (yield trial) {
+        best = trial;
+        improved = true;
+        break;
+      }
+    }
+    if (!improved) return;
+  }
+}
+
 export function check(
   file: string,
   source: string,
@@ -432,22 +483,28 @@ export function check(
   } = {},
 ) {
   const compile = (text: string) => compileSource(file, text, { sourcemap: true, memoIr: true });
-  const observations = observe(file, source, compilation ?? compile(source), findings);
   const batches: Plan[][] = [];
-  for (const before of observations) {
-    const plans = proposals(file, source, before, orderOnly);
-    for (const [i, plan] of plans.entries()) (batches[i] ??= []).push(plan);
+  for (const candidate of candidates(file, source, compilation ?? compile(source), { findings })) {
+    const plans = proposals(file, source, candidate, orderOnly);
+    if (!plans.length) continue;
+    const before = candidate.observe();
+    if (!before) continue;
+    for (const [i, plan] of plans.entries()) (batches[i] ??= []).push({ ...plan, before });
   }
   let compiles = 1;
   function verify(plans: Plan[]) {
     const { text, original, edits } = rewrite(source, plans);
     compiles++;
-    const after = new Map(
-      observe(file, text, compile(text)).map((f) => [original(f.fn.node.start!), f]),
-    );
+    // Preserve the full module context for the Compiler. Only the edited
+    // functions need statement analysis and cache comparisons afterwards.
+    const starts = new Set(plans.map((p) => p.before.fn.node.start!));
+    const changed = candidates(file, text, compile(text), {
+      include: (start) => starts.has(original(start)!),
+    });
+    const after = new Map(changed.map((f) => [original(f.fn.node.start!), f]));
     const verified = [];
     for (const plan of plans) {
-      const evidence = compare(plan, after.get(plan.before.fn.node.start!), original);
+      const evidence = compare(plan, after.get(plan.before.fn.node.start!)?.observe(), original);
       if (evidence) verified.push({ plan, report: suggestion(plan, evidence, edits.get(plan)!) });
     }
     return verified;
@@ -458,42 +515,26 @@ export function check(
   for (const batch of batches) {
     const plans = batch.filter((p) => !accepted.has(p.before));
     if (!plans.length) break;
-    const pending = new Map<Observed, { seen: Set<string>; options: Generator<Plan> }>();
+    const pending = new Map<Observed, ReturnType<typeof minimize>>();
     for (const { plan, report } of verify(plans)) {
-      let best = report;
-      const cuts = new Map(plan.cuts);
-      for (const [s, { bindings }] of plan.cuts) {
-        for (const binding of bindings) {
-          if (!best.moves.length && cuts.size === 1 && cuts.get(s)!.bindings.length === 1) break;
-          const current = cuts.get(s)!;
-          const rest = current.bindings.filter((b) => b !== binding);
-          if (rest.length) cuts.set(s, replacement(source, s, rest));
-          else cuts.delete(s);
-          const [trial] = verify([{ ...plan, cuts }]);
-          if (trial && preserves(best, trial.report)) best = trial.report;
-          else cuts.set(s, current);
-        }
-      }
-      accepted.set(plan.before, best);
-      if (best.moves.length) {
-        const seen = new Set<string>();
-        pending.set(plan.before, { seen, options: smallerPlans({ ...plan, cuts }, seen) });
-      }
+      accepted.set(plan.before, report);
+      pending.set(plan.before, minimize(source, plan, report.moves.length > 0));
     }
-    // Try one smaller order per function in the same compiler invocation.
+    // Try one smaller edit per function in the same compiler invocation.
+    const improved = new Set<Observed>();
     while (pending.size) {
       const trials: Plan[] = [];
-      for (const [before, { options }] of pending) {
-        const next = options.next();
+      for (const [before, options] of pending) {
+        const next = options.next(improved.has(before));
         if (next.done) pending.delete(before);
         else trials.push(next.value);
       }
       if (!trials.length) break;
+      improved.clear();
       for (const { plan, report } of verify(trials)) {
         if (!preserves(accepted.get(plan.before)!, report)) continue;
         accepted.set(plan.before, report);
-        const search = pending.get(plan.before)!;
-        search.options = smallerPlans(plan, search.seen);
+        improved.add(plan.before);
       }
     }
   }
