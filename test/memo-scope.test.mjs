@@ -168,7 +168,8 @@ export function Card({a,b,c,d}) {
     compiles,
     reports: [report],
   } = check(file, source);
-  assert.equal(compiles, 3);
+  // The combined fix needs both edits. Verify each omission independently.
+  assert.equal(compiles, 4);
   assert.equal(check(file, source, orderOnly).reports.length, 1);
   assert.equal(report.conversions.length, 1);
   assert.deepEqual(report.moves[0].after, ["L7 result", "L6 extra"]);
@@ -375,4 +376,98 @@ test("an increment inside an argument cannot overtake a read", () => {
   } = check(file, source);
   const fixed = source.slice(0, fix.range[0]) + fix.text + source.slice(fix.range[1]);
   assert.match(fixed, /const before=n;[\s\S]+finish\(item,b,n\+\+\)/);
+});
+
+test("restore unrelated reads inside a permutation and discard a separate swap", () => {
+  const body = `export function Row({a,p,q,r}){
+  const item = build(a);
+  const x = p?.a;
+  const y = q?.a;
+  const z = r?.a;
+  const extra = build(y);
+  const result = finish(item,z,y,x);
+  return <div data-x={result} data-y={extra}/>;
+}`;
+  const source = imports + body;
+  const {
+    reports: [report],
+    compiles,
+  } = check(file, source);
+  // The graph orders the reads z, y, x and swaps extra with result.
+  // Moving just item past x and y gives extra the same narrower guard.
+  assert.deepEqual(report.changes, [
+    { line: 7, name: "extra", before: 4, after: 1, removed: ["a", "p", "r"] },
+  ]);
+  const {
+    range: [start, end],
+    text,
+  } = report.fix;
+  const fixed = source.slice(0, start) + text + source.slice(end);
+  assert.equal(
+    fixed,
+    source
+      .replace("  const item = build(a);\n", "")
+      .replace("  const z", "  const item = build(a);\n  const z"),
+  );
+  assert.deepEqual(check(file, fixed).reports, []);
+
+  // The two functions should share each verification round.
+  const both = check(file, source + "\n" + body.replace("Row", "OtherRow"));
+  assert.deepEqual(
+    both.reports.map((r) => r.fix.text),
+    [text, text],
+  );
+  assert.equal(both.compiles, compiles);
+});
+
+test("drop the entire reorder if the conversion alone preserves every gain", () => {
+  const source =
+    imports +
+    `declare function encode(input:string): string;
+export function Demo({a,b,c,d}){
+  const item=build(a);
+  const extra=build(a);
+  const result=finish(item,b);
+  const label=encode(c);
+  const shown=finish(label,d);
+  return <div data-x={result} data-y={extra} data-z={shown}/>;
+}`;
+  const {
+    reports: [report],
+  } = check(file, source);
+  assert.deepEqual(report.moves, []);
+  assert.equal(report.conversions.length, 1);
+  const [start, end] = report.fix.range;
+  assert.equal(source.slice(start, end), "const label=encode(c);");
+  assert.deepEqual(report.changes, [
+    { line: 7, name: "label", before: 2, after: 1, removed: ["d"] },
+  ]);
+});
+
+test("retain both swaps when undoing either would lose one of the gains", () => {
+  const source =
+    imports +
+    `export function Cards({a,b,c,d,e,f}) {
+  const item=build(a);
+  const extra=build(c);
+  const result=finish(item,b);
+  const second=build(d);
+  const spare=build(f);
+  const label=finish(second,e);
+  return <div a={result} b={extra} c={label} d={spare} />;
+}`;
+  const {
+    reports: [report],
+  } = check(file, source);
+  assert.deepEqual(
+    report.moves.map((m) => m.after),
+    [
+      ["L5 result", "L4 extra"],
+      ["L8 label", "L7 spare"],
+    ],
+  );
+  assert.deepEqual(
+    report.changes.map((c) => c.name),
+    ["item", "result", "second", "label"],
+  );
 });

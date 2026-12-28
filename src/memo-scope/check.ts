@@ -287,22 +287,28 @@ function compare(
 }
 
 type Evidence = NonNullable<ReturnType<typeof compare>>;
-function suggestion({ before, order, cuts }: Plan, evidence: Evidence, fix: Edit) {
-  const moves = [];
+
+// A range ends where the original and proposed prefixes contain the same
+// statements. Each range can be restored without touching another one.
+function* movedRanges(order: Statement[]) {
   for (let i = 0; i < order.length;) {
-    if (order[i] === before.st[i]) {
+    if (order[i].index === i) {
       i++;
       continue;
     }
     const from = i;
     let end = order[i].index;
     while (i <= end) end = Math.max(end, order[i++].index);
-    const describe = (s: Statement) => "L" + s.loc.start.line + " " + s.names.join(", ");
-    moves.push({
-      before: before.st.slice(from, i).map(describe),
-      after: order.slice(from, i).map(describe),
-    });
+    yield [from, i] as const;
   }
+}
+
+function suggestion({ before, order, cuts }: Plan, evidence: Evidence, fix: Edit) {
+  const describe = (s: Statement) => "L" + s.loc.start.line + " " + s.names.join(", ");
+  const moves = Array.from(movedRanges(order), ([from, to]) => ({
+    before: before.st.slice(from, to).map(describe),
+    after: order.slice(from, to).map(describe),
+  }));
   const conversions = Array.from(cuts, ([s, { replacement }]) => ({
     line: s.loc.start.line,
     replacement,
@@ -334,8 +340,72 @@ function proposals(file: string, source: string, before: Observed, orderOnly: bo
 
 export type ScopeSuggestion = ReturnType<typeof suggestion>;
 
-// Drop a conversion if the same gains survive without it. Try one binding
-// at a time, including individual properties of a destructuring declaration.
+// Only undo inversions. Neither sorting a contiguous slice by source
+// position nor moving a statement back across inverted neighbours can
+// reverse a dependency or read/write order shared by both versions.
+function* restorations(order: Statement[]) {
+  const ranges = [...movedRanges(order)];
+  const byIndex = (a: Statement, b: Statement) => a.index - b.index;
+  if (ranges.length > 1) {
+    for (const [from, to] of ranges)
+      yield order.toSpliced(from, to - from, ...order.slice(from, to).sort(byIndex));
+  }
+
+  for (const [from, to] of ranges) {
+    if (to - from === 2) continue;
+    const splits = [];
+    let crossings = 0;
+    for (let i = from + 1; i < to; i++) {
+      // After sorting each side, only pairs crossing the split remain
+      // inverted. Each prefix item contributes its displacement to the sum.
+      crossings += order[i - 1].index - (i - 1);
+      if (order[i - 1].index > order[i].index) splits.push({ i, crossings });
+    }
+    // One split can explain the entire gain. Try the smallest diffs first.
+    if (splits.length > 1) {
+      for (const { i } of splits.sort((a, b) => a.crossings - b.crossings))
+        yield order.toSpliced(
+          from,
+          to - from,
+          ...order.slice(from, i).sort(byIndex),
+          ...order.slice(i, to).sort(byIndex),
+        );
+    }
+    for (const { i } of splits) {
+      let left = i - 1,
+        right = i;
+      while (left > from && order[left - 1].index > order[i].index) left--;
+      while (right + 1 < to && order[right + 1].index < order[i - 1].index) right++;
+      if (left < i - 1) yield move(order, i, left);
+      if (right > i) yield move(order, i - 1, right);
+      yield move(order, i, i - 1);
+    }
+  }
+}
+
+function move(order: Statement[], from: number, to: number) {
+  const candidate = order.toSpliced(from, 1);
+  candidate.splice(to, 0, order[from]);
+  return candidate;
+}
+
+// Retry from the smaller permutation on success. Remember failed orders
+// because several ways of undoing moves can lead to the same source.
+function* smallerPlans(plan: Plan, seen: Set<string>) {
+  const key = (order: Statement[]) => order.map((s) => s.index).join(",");
+  const original = key(plan.before.st);
+  if (!seen.has(original)) {
+    seen.add(original);
+    if (plan.cuts.size) yield { ...plan, order: plan.before.st };
+  }
+  for (const order of restorations(plan.order)) {
+    const id = key(order);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    yield { ...plan, order };
+  }
+}
+
 function preserves(previous: Evidence, next: Evidence) {
   const covers = (a: Reduction, b: Reduction) =>
     a.line === b.line && a.name === b.name && a.after <= b.after;
@@ -388,6 +458,7 @@ export function check(
   for (const batch of batches) {
     const plans = batch.filter((p) => !accepted.has(p.before));
     if (!plans.length) break;
+    const pending = new Map<Observed, { seen: Set<string>; options: Generator<Plan> }>();
     for (const { plan, report } of verify(plans)) {
       let best = report;
       const cuts = new Map(plan.cuts);
@@ -404,6 +475,26 @@ export function check(
         }
       }
       accepted.set(plan.before, best);
+      if (best.moves.length) {
+        const seen = new Set<string>();
+        pending.set(plan.before, { seen, options: smallerPlans({ ...plan, cuts }, seen) });
+      }
+    }
+    // Try one smaller order per function in the same compiler invocation.
+    while (pending.size) {
+      const trials: Plan[] = [];
+      for (const [before, { options }] of pending) {
+        const next = options.next();
+        if (next.done) pending.delete(before);
+        else trials.push(next.value);
+      }
+      if (!trials.length) break;
+      for (const { plan, report } of verify(trials)) {
+        if (!preserves(accepted.get(plan.before)!, report)) continue;
+        accepted.set(plan.before, report);
+        const search = pending.get(plan.before)!;
+        search.options = smallerPlans(plan, search.seen);
+      }
     }
   }
   return { reports: [...accepted.values()], compiles, candidates: batches.flat().length };
