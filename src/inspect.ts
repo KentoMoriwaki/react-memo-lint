@@ -381,7 +381,20 @@ export function inspect(
     binding?: Binding,
   ) {
     const from = value?.isIdentifier() ? value.scope.getBinding(value.node.name) : binding;
-    const producer = from && producers.get(from);
+    let producer = from && producers.get(from);
+    // An outer cache can export a value already cached inside it:
+    // if (...) { if (...) { t = makeHandler(...) } ...; handler = t; ... }
+    // Follow only generated temporaries produced inside this guard.
+    while (producer?.statement.isExpressionStatement()) {
+      const assignment = producer.statement.get("expression");
+      if (!assignment.isAssignmentExpression({ operator: "=" })) break;
+      const rhs = assignment.get("right");
+      if (!rhs.isIdentifier()) break;
+      const temp = rhs.scope.getBinding(rhs.node.name);
+      const inner = temp && producers.get(temp);
+      if (!inner || originalName(temp) || !producer.guard.isAncestor(inner.guard)) break;
+      producer = inner;
+    }
     if (producer && (!value || !originalName(from)))
       add(name, loc, source, producer.statement, value && statement);
     else if (value) add(name, loc, source, statement);
