@@ -96,7 +96,7 @@ function scopeMessage(report: ScopeSuggestion) {
     lines.push(label + "　" + details.join("、"));
   }
   lines.push(
-    "手順 1〜4 の報告（警告を含む）を先に直し、0 件になってから --fix で適用してください。",
+    "警告を含めて第 1〜4 段が 0 件になったら、第 5 段は --fix でまとめて適用できます。再検査で第 1〜4 段の報告が増えたら今回の変更を戻してください。",
   );
   return withRepair("no-wide-memo-scope", lines.join("\n"));
 }

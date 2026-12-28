@@ -90,13 +90,13 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 - **Vite の変換時**は、実際に変換したコードのコンパイル失敗や、中間表現から検出した `no-dropped-memoization` などをその場で報告する。開発サーバー（`serve`）では HMR や Vitest の SSR 変換を含め、TypeScript を使った対象漏れの照合は行わない。
 - **Vite のビルド時**（`build`）は、さらに `buildEnd` で環境ごとに対象漏れを一括照合する。先行プラグインの変更を含む入力から tsconfig ごとに TypeScript Program を一度だけ作り、別ファイルから JSX で参照される関数も調べる。対象漏れがあれば `Unselected` としてビルドを止める。
 
-[`react-memo/no-wide-memo-scope`](docs/memo-scope.md) は、コンポーネントや hook の宣言を並べ替えたり、宣言時に `String()` などを使ったりして、キャッシュの条件が実際に減る場合にエラーを出す。[手順 1〜4](docs/memo-lint.md) の報告が警告も含めて 0 件になったら、[手順 5](docs/memo-lint.md#no-wide-memo-scope) で `npx oxlint --fix` を 1 回実行し、`npx oxlint` で全体を再検査する。
+[`react-memo/no-wide-memo-scope`](docs/memo-scope.md) は、コンポーネントや hook の宣言を並べ替えたり、宣言時に `String()` などを使ったりして、キャッシュの条件が実際に減る場合にエラーを出す。警告を含めて第 1〜4 段が 0 件になったら、[第 5 段の提案](docs/memo-lint.md#no-wide-memo-scope)を `npx oxlint --fix` でまとめて適用し、`npx oxlint` で再検査する。
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
 ## ルールの設定と移行
 
-独自ルールの報告は[手順番号の小さい順](docs/memo-lint.md)に警告も含めて直す。手順 1〜4 は 1 件ずつ、手順 5 は自動修正 1 回分ずつ進める。毎回全体を再検査し、前の番号が増えず対象の番号が減った場合だけ採用する。0 件で終了し、同じ報告が 2 回直しても残ったら相談する。
+独自ルールは警告も含めて[第 1 段から順に](docs/memo-lint.md)直す。同じ段の報告はまとめて直してよい。修正後に再検査し、上の段の報告が増えたら戻す。0 件で終了し、同じ報告が 2 回直しても残ったら相談する。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 

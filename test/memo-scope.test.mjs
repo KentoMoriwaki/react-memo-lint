@@ -343,7 +343,8 @@ export function Card({a,b,c}) {
     assert.deepEqual(steps(reports), ["1.4", "4.2", "5"]);
     assert.equal(reports.find((r) => r.rule === "require-hook-contract").severity, "warning");
     const scope = reports.find((r) => r.rule === "no-wide-memo-scope");
-    assert.match(scope.message, /手順 1〜4 .*警告.*先に直し.*0 件.*--fix/);
+    assert.match(scope.message, /警告.*第 1〜4 段が 0 件.*第 5 段.*--fix.*まとめて/);
+    assert.match(scope.message, /再検査.*第 1〜4 段.*増えたら.*戻して/);
     assert.ok(
       scope.message.endsWith(
         "[手順 5] 修正前に読む → node_modules/react-memo-lint/docs/memo-lint.md#no-wide-memo-scope",

@@ -50,10 +50,10 @@ const fixes: Record<string, string> = {
   "hoisted-declaration": declaration,
   "unfrozen-across-hooks":
     primitive +
-    "変換できないか、報告が残る場合は hook 同士の順序を保ち、値の計算を hook の後に移してください。",
+    "変換できないか報告が残る場合は参照を確認し、hook が使う宣言は前に残してください。関連する計算のうち、hook が使わない計算だけをまとめて最後にまたいだ hook の後に移してください。",
   "unfrozen-hook-input":
     primitive +
-    '変換できないか、報告が残る場合だけ計算を "use memo" 付きの hook に分け、戻り値を渡してください。',
+    '変換できないか報告が残る場合は参照を確認し、hook が使わない計算は後に移してください。hook が値や派生値を使い、移せない場合だけ計算を "use memo" 付きの hook に分けてください。',
   "rest-param-across-hooks":
     "引数をそのまま受け取り、残りのプロパティを hook の後で取り出してください。",
   unexplained:
@@ -66,7 +66,8 @@ const fixes: Record<string, string> = {
 
 export function withRepair(rule: RepairRule, message: string, kind?: string) {
   const fix = kind && fixes[kind];
-  const guide = "node_modules/react-memo-lint/docs/memo-lint.md#" + (kind ?? rule);
+  // Start at the rule so the stage order and recheck instructions are visible.
+  const guide = "node_modules/react-memo-lint/docs/memo-lint.md#" + rule;
   const detail = fix ? message + "\n" + fix : message;
   return `${detail}\n[手順 ${steps[rule]}] 修正前に読む → ${guide}`;
 }
