@@ -260,9 +260,12 @@ export function useValue() { return null; }`,
   const steps = new Map();
   for (const { rule, message } of reports) {
     if (!/^(no-|require-)/.test(rule)) continue;
-    const [, step, anchor] = message.match(/\[手順 ([\d.]+)\] docs\/memo-lint\.md#([a-z-]+)/) ?? [];
+    const [, step, anchor] =
+      message.match(
+        /\[手順 ([\d.]+)\] 修正前に読む → node_modules\/react-memo-lint\/docs\/memo-lint\.md#([a-z-]+)$/,
+      ) ?? [];
     assert.ok(step, message);
-    assert.match(message, /全件再検査.*0 件.*上位.*戻し.*2 回.*相談/);
+    assert.doesNotMatch(message, /最小番号|全件再検査/);
     assert.ok(guide.includes(`id="${anchor}"`) || guide.includes(`## ${anchor}\n`), anchor);
     steps.set(rule, step);
   }

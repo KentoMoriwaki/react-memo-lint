@@ -263,7 +263,7 @@ setter などの戻り値を使うクロージャを、宣言する hook の後�
 
 ### 宣言で primitive だと伝える
 
-`unfrozen-across-hooks` と `unfrozen-hook-input` のどちらでも、まず報告の先頭にある値の型を確認する。後続の計算結果の型で判断しない。実行時も必ず `string`、`number`、`boolean` のいずれか一種類なら、それぞれ組み込みの `String()`、`Number()`、`Boolean()` を**宣言の右辺**に付ける。全利用箇所に効かせ、元の式は 1 回だけ評価する。
+`unfrozen-across-hooks` と `unfrozen-hook-input` のどちらでも、まず報告の先頭にある値の型を確認する。後続の計算結果の型で判断しない。`null`・`undefined` を除いた値が実行時も `string`、`number`、`boolean` のいずれか一種類なら、それぞれ組み込みの `String()`、`Number()`、`Boolean()` を**宣言の右辺**に付ける。全利用箇所に効かせ、元の式は 1 回だけ評価する。
 
 ```diff
 - const key = fmt(a);
@@ -272,9 +272,23 @@ setter などの戻り値を使うクロージャを、宣言する hook の後�
   const result = calc(key, b);
 ```
 
-`fmt` が文字列を返す例。v0.5.1 同梱の Compiler では、`key` を hook の後に移すと `key` と `result` の比較条件が両方とも `[a, b]` になる。宣言で変換すると `result` は `[b, key]` になり、`a` が変わっても`b` と文字列が同じなら `calc` を再実行せずに済む。`useState(read(key))` のように hook が間接的に使う場合も、この変換で報告が消える。
+`fmt` が文字列を返す例。v0.5.1 同梱の Compiler では、`key` を hook の後に移すと `key` と `result` の比較条件が両方とも `[a, b]` になる。宣言で変換すると `result` は `[b, key]` になり、`a` が変わっても `b` と文字列が同じなら `calc` を再実行せずに済む。`useState(read(key))` のように hook が間接的に使う場合も、この変換で報告が消える。
 
-`null`・`undefined` を含む、異なる種類が混ざる、型が不明、組み込み名が隠れている、リテラル型が広がるなど、値や型を保てない場合は変換を飛ばす。型アサーションだけでは生成コードは変わらない。変換を試しても報告が残ったら戻し、間の hook の依存で次の手を決める。
+#### `undefined`・`null`・リテラル型を保つ
+
+元の計算を `const v = fmt(a);` で一度だけ受け、型に合わせて `key` を宣言する。次の 3 例も `fmt` の比較条件は `[a]`、`calc` は `[b, key]` に分かれる。
+
+- `string | undefined` なら `const key = v === undefined ? undefined : String(v);` として、`undefined` を文字列にしない。
+- `"x" | "y"` なら `const key = String(v) as "x" | "y";` とする。変換で広がった型を元の型に戻す場合だけ `as` を使う。`as` だけでは生成コードは変わらない。
+- `string | null` なら `const key = v == null ? null : String(v);` とする。`== null` は `undefined` にも一致するので、**`undefined` にならない場合だけ**使う。
+
+リテラル型に `undefined` も含む場合は、`v === undefined ? undefined : (String(v) as typeof v)` のように変換する側だけで型を戻す。
+
+#### 避ける書き方
+
+`v && String(v)` ではキャッシュが分かれない。`v === "x" ? "x" : "y"` では `calc` の比較条件は分かれても、元の `fmt(a)` が毎レンダー実行される。
+
+異なる種類の primitive が混ざる、型が不明、組み込み名が隠れているなど、値と型を保てると確認できない場合は変換を飛ばす。変換を試しても報告が残ったら戻し、間の hook の依存で次の手を決める。
 
 <a id="unfrozen-across-hooks"></a>
 

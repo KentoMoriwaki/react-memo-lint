@@ -17,7 +17,7 @@ const steps = {
 export type RepairRule = keyof typeof steps;
 
 const primitive =
-  "まず値の型を確認し、値と型を保てる場合だけ宣言で string には String()、number には Number()、boolean には Boolean() を付けてください。";
+  "まず値と型を保てる場合だけ、宣言で String()・Number()・Boolean() を試してください。undefined・null は分岐で残し、リテラル型は as で戻します。";
 const declaration =
   "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
 
@@ -65,10 +65,7 @@ const fixes: Record<string, string> = {
 
 export function withRepair(rule: RepairRule, message: string, kind?: string) {
   const fix = kind && fixes[kind];
-  const guide = "docs/memo-lint.md#" + (kind ?? rule);
-  return [
-    fix ? message + "\n" + fix : message,
-    `[手順 ${steps[rule]}] ${guide}`,
-    "最小番号を 1 件直すたびに全件再検査し、0 件で終了。上位が増えるか、この番号が減らなければ戻し、同じ報告が 2 回残ったら相談してください。",
-  ].join("\n");
+  const guide = "node_modules/react-memo-lint/docs/memo-lint.md#" + (kind ?? rule);
+  const detail = fix ? message + "\n" + fix : message;
+  return `${detail}\n[手順 ${steps[rule]}] 修正前に読む → ${guide}`;
 }
