@@ -6,6 +6,7 @@ import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
 import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
+import { withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
@@ -67,7 +68,10 @@ function memoRule(rule: string): CreateRule {
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message: finding.message,
+              message:
+                rule === "require-compilation"
+                  ? withRepair(rule, finding.message, finding.kind)
+                  : finding.message,
             });
           }
         },
@@ -81,9 +85,7 @@ function scopeMessage(report: ScopeSuggestion) {
   const steps = [];
   if (moves.length) steps.push("宣言の並び替え");
   if (conversions.length) steps.push("宣言時のプリミティブ変換");
-  const lines = [
-    `\`${name}\` は${steps.join("と")}でメモ化の範囲を狭められます。--fix で適用できます。`,
-  ];
+  const lines = [`\`${name}\` は${steps.join("と")}でメモ化の範囲を狭められます。`];
   for (const [label, items] of [
     ["依存元", changes],
     ["直接の比較条件", comparisons],
@@ -93,7 +95,10 @@ function scopeMessage(report: ScopeSuggestion) {
     const details = items.map((c) => `\`${c.name}\` ${c.before}→${c.after}`);
     lines.push(label + "　" + details.join("、"));
   }
-  return lines.join("\n");
+  lines.push(
+    "手順 1〜4 の報告（警告を含む）を先に直し、0 件になってから --fix で適用してください。",
+  );
+  return withRepair("no-wide-memo-scope", lines.join("\n"));
 }
 
 const wideMemoScope: CreateRule = {

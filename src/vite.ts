@@ -5,6 +5,7 @@ import { relative } from "node:path";
 import { classifyEvent, compileModule, eventDiagnostic } from "./compile.js";
 import type { BuildInput } from "./coverage.js";
 import { analyze } from "./memo-lint/analyze.js";
+import { withRepair } from "./repair.js";
 import { loadProject, sourcePattern } from "./project.js";
 
 /**
@@ -60,7 +61,17 @@ export function reactCompiler({
         continue;
       }
       const { line, column, kind, reason } = eventDiagnostic(file, event);
-      diagnostics.add(`${file}:${line}:${column} [${kind}] ${reason}`);
+      const message = `${file}:${line}:${column} [${kind}] ${reason}`;
+      diagnostics.add(
+        kind === "TransformError"
+          ? message
+          : kind === "CompileSkip"
+            ? withRepair(
+                "no-compiler-opt-out",
+                message + "\nopt-out のディレクティブを削除してください。",
+              )
+            : withRepair("no-bailout", message + "\n同じ関数の Oxlint の診断を確認してください。"),
+      );
     }
     if (!diagnostics.size) {
       const findings = analyze(filename, source, result, project, { vite: true });
@@ -125,8 +136,14 @@ export function reactCompiler({
             // An opt-out can also occur on a function for which no outcome was emitted.
             diagnostics.add(
               target.optOut
-                ? `${location} [react-memo/no-compiler-opt-out] ${target.name} が明示的に Compiler の対象から外されています。`
-                : `${location} [Unselected] ${target.name} が Compiler の対象に選ばれていません。`,
+                ? withRepair(
+                    "no-compiler-opt-out",
+                    `${location} [react-memo/no-compiler-opt-out] ${target.name} が明示的に Compiler の対象から外されています。opt-out のディレクティブを削除してください。`,
+                  )
+                : withRepair(
+                    "require-compilation",
+                    `${location} [Unselected] ${target.name} が Compiler の対象に選ばれていません。関数の名前と宣言位置を確認してください。`,
+                  ),
             );
           }
           if (diagnostics.size)

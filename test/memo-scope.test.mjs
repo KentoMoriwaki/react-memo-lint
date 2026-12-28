@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runOxlint, withProject } from "./oxlint.mjs";
 import { test } from "node:test";
@@ -320,6 +320,53 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
     assert.deepEqual(runOxlint(root).diagnostics, []);
     runOxlint(root, {}, true);
     assert.equal(read(), fixed);
+  });
+});
+
+test("the step 5 hint defers to warnings and earlier errors in the same function", () => {
+  const source =
+    imports +
+    `import {useEffect} from "react";
+export function Card({a,b,c}) {
+  const data = useData();
+  const value = build(b);
+  useEffect(() => log(value), [value]);
+  const item = build(a);
+  const extra = build(c);
+  const result = finish(item,b);
+  return <div data-x={result} data-y={extra} data-z={data} />;
+}`;
+  withProject({ [file]: source }, {}, (root) => {
+    const lint = () => runOxlint(root).diagnostics;
+    const steps = (reports) => reports.map((r) => r.message.match(/\[手順 ([\d.]+)\]/)?.[1]).sort();
+    const reports = lint();
+    assert.deepEqual(steps(reports), ["1.4", "4.2", "5"]);
+    assert.equal(reports.find((r) => r.rule === "require-hook-contract").severity, "warning");
+    const scope = reports.find((r) => r.rule === "no-wide-memo-scope");
+    assert.match(scope.message, /手順 1〜4 .*警告.*先に直し.*0 件.*--fix/);
+    assert.ok(
+      scope.message.endsWith(
+        "[手順 5] 修正前に読む → node_modules/react-memo-lint/docs/memo-lint.md#no-wide-memo-scope",
+      ),
+    );
+
+    writeFileSync(
+      join(root, "react-memo.config.json"),
+      JSON.stringify({
+        directories: ["src"],
+        contracts: { "lib#useData": { returns: "stable" } },
+      }),
+    );
+    assert.deepEqual(steps(lint()), ["4.2", "5"]);
+    writeFileSync(
+      join(root, "src", file),
+      source
+        .replace("  const value = build(b);\n", "")
+        .replace("log(value), [value]", "log(build(b)), [b]"),
+    );
+    assert.deepEqual(steps(lint()), ["5"]);
+    runOxlint(root, {}, true);
+    assert.deepEqual(lint(), []);
   });
 });
 
