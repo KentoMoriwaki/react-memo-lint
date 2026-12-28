@@ -26,8 +26,6 @@ if (result.status === "ok") {
 
 `functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
 
-キャッシュが残っていても、無関係な入力で再計算することがある。[書き方ごとの実験結果](docs/primitive-cache.md)では、`String()` や `Boolean()` を使うと比較条件がどう変わるか、生成コードを実行して確認した。[任意の Oxlint ルール](docs/memo-lint.md#no-merged-primitive-memoization)で分割できる箇所を探せる。
-
 ## 導入
 
 [Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。

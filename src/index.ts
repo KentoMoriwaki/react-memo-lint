@@ -10,7 +10,6 @@ const optional = [
   "hooks",
   "memo-dependencies",
   "no-deriving-state-in-effects",
-  "no-merged-primitive-memoization",
   "preserve-manual-memoization",
   "syntax",
   "use-memo",

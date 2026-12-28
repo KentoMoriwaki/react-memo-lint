@@ -4,22 +4,21 @@ Oxlint に表示されたルール名で下の表を引く。例えば `react-me
 
 `no-dropped-memoization` の診断には、生成コードと元の変数を対応付けられる場合に、入力またはキャッシュの比較条件と、再計算の候補を表示する。例えば `files → rects（L14）` は、14 行目で `rects` が `files` に依存していることを示す。実行時に値が変わるかどうかや、子コンポーネントが再描画されるかどうかは確定しない。
 
-| ルール                                                              | 調べること                                       |
-| ------------------------------------------------------------------- | ------------------------------------------------ |
-| [no-dropped-memoization](#no-dropped-memoization)                   | hook をまたいでキャッシュが失われた原因          |
-| [no-merged-primitive-memoization](#no-merged-primitive-memoization) | プリミティブの変換で分けられるキャッシュ（任意） |
-| [require-compilation](#require-compilation)                         | コンパイル対象に選ばれなかった関数               |
-| [no-bailout](#no-bailout)                                           | Compiler が関数のコンパイルを断念した原因        |
-| [require-hook-destructuring](#require-hook-destructuring)           | 不安定な配列・オブジェクトの宣言時の分割代入     |
-| [no-unstable-hook-input](#no-unstable-hook-input)                   | 同じコンポーネント内で hook に渡す不安定な参照   |
-| [require-hook-contract](#require-hook-contract)                     | 外部 hook の戻り値の契約                         |
-| [no-manual-memoization](#no-manual-memoization)                     | 手動メモの禁止と、外すときの注意点               |
-| [no-compiler-opt-out](#no-compiler-opt-out)                         | Compiler を無効にするディレクティブ              |
-| [no-lint-suppression](#no-lint-suppression)                         | React ルールや lint 全体の抑制                   |
-| [no-effect-derived-dependencies](#no-effect-derived-dependencies)   | レンダー中に計算した effect の依存値             |
-| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)             | map 内の JSX の入れ子と新しい参照                |
+| ルール                                                            | 調べること                                     |
+| ----------------------------------------------------------------- | ---------------------------------------------- |
+| [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因        |
+| [require-compilation](#require-compilation)                       | コンパイル対象に選ばれなかった関数             |
+| [no-bailout](#no-bailout)                                         | Compiler が関数のコンパイルを断念した原因      |
+| [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入   |
+| [no-unstable-hook-input](#no-unstable-hook-input)                 | 同じコンポーネント内で hook に渡す不安定な参照 |
+| [require-hook-contract](#require-hook-contract)                   | 外部 hook の戻り値の契約                       |
+| [no-manual-memoization](#no-manual-memoization)                   | 手動メモの禁止と、外すときの注意点             |
+| [no-compiler-opt-out](#no-compiler-opt-out)                       | Compiler を無効にするディレクティブ            |
+| [no-lint-suppression](#no-lint-suppression)                       | React ルールや lint 全体の抑制                 |
+| [no-effect-derived-dependencies](#no-effect-derived-dependencies) | レンダー中に計算した effect の依存値           |
+| [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map 内の JSX の入れ子と新しい参照              |
 
-既定で有効な独自ルールは `require-hook-contract` のみ警告、ほかはエラー。
+独自ルールは既定で `require-hook-contract` のみ警告、ほかはエラー。
 
 ## no-dropped-memoization
 
@@ -85,26 +84,6 @@ setter などの戻り値を使うクロージャより前に、値を宣言す�
 ### メモ化を断念した原因が不明
 
 lint が原因を特定できていない。報告と対象関数のコードを添えて保守者に相談する。
-
-## no-merged-primitive-memoization
-
-既定では無効。Oxlint で計算のまとまりを調べるときに有効にする。
-
-```ts
-reactMemoLint({ rules: { "react-memo/no-merged-primitive-memoization": "warn" } });
-```
-
-例えば `fmt` が必ず文字列を返す場合、次の `calc` の引数で `String(key)` を試す。実際に再コンパイルして、元は共通だった `[a, b]` から `key` の条件が `[a]` に減り、両方に別々のキャッシュが残る場合に報告する。
-
-```tsx
-const key = fmt(a);
-const x = calc(key, b); // 候補は calc(String(key), b)
-```
-
-- 同じ関数で、呼び出し結果を受けた `const` を別の呼び出しに直接渡し、結果を変数に代入するか `return` する形を調べる。hook 呼び出しは除く。
-- tsconfig の `strictNullChecks` または `strict` が有効で、初期化式と引数の型が同じ `string`、`boolean`、`number` のとき、それぞれ `String`、`Boolean`、`Number` を試す。リテラル型や `null` を含む型、組み込み名が隠れている場合は見送る。
-- 同じ呼び出しでキャッシュを共有する候補はまとめて試す。すべての候補で元の比較条件の一部が外れ、対象関数で変更前後とも `no-dropped-memoization` が 0 件のときに限る。解析に必要な情報が欠けていれば報告しない。
-- 候補のあるファイルを追加で解析し、対象の呼び出しごとに再コンパイルする。自動修正はしない。実際の値が型と一致するか、節約できる計算に見合うかを確認する。[生成コードの例と実行回数](primitive-cache.md)も参照。
 
 ## require-compilation
 

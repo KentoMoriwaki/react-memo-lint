@@ -16,7 +16,6 @@ import {
 } from "./ast.js";
 
 import { noManualMemoization } from "./no-manual-memoization.js";
-import { noMergedPrimitiveMemoization } from "./no-merged-primitive-memoization.js";
 
 const effects = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 
@@ -337,7 +336,6 @@ const noUnstableJsxMapProps = rule(
 
 export const rules = {
   "no-manual-memoization": noManualMemoization,
-  "no-merged-primitive-memoization": noMergedPrimitiveMemoization,
   "no-compiler-opt-out": noCompilerOptOut,
   "no-effect-derived-dependencies": noEffectDerivedDependencies,
   "no-unstable-jsx-map-props": noUnstableJsxMapProps,

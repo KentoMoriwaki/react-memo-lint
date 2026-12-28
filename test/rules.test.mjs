@@ -42,12 +42,7 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
     ]) {
       assert.ok(!Object.hasOwn(plugin.rules, name), name);
     }
-    for (const name of [
-      "memo-dependencies",
-      "preserve-manual-memoization",
-      "use-memo",
-      "no-merged-primitive-memoization",
-    ]) {
+    for (const name of ["memo-dependencies", "preserve-manual-memoization", "use-memo"]) {
       assert.ok(Object.hasOwn(plugin.rules, name));
       assert.ok(!Object.hasOwn(preset, "react-memo/" + name));
     }
@@ -391,71 +386,4 @@ test("rules share one result per text and follow unsaved changes", () => {
   assert.equal(runs, 1);
   assert.equal(lengthOf(context("three")), 5);
   assert.equal(runs, 2);
-});
-
-test("primitive advice requires matching types and a verified cache split", () => {
-  const name = "no-merged-primitive-memoization";
-  const app = (init, arg = "key", other = "b", extra = "") => `
-    import { fmt, check, count, calc, maybe, mixed, literal, unsafe, object, useKey } from "./lib";
-    export function Panel({a,b}: {a:string; b:string}) {
-      ${extra}
-      const key = ${init};
-      const x = calc(${arg}, ${other});
-      return <div>{x}</div>;
-    }`;
-  const files = {
-    "lib.ts": `
-      export declare function fmt(a: string): string;
-      export declare function check(a: string): boolean;
-      export declare function count(a: string): number;
-      export declare function calc(a: unknown,b: unknown): string;
-      export declare function maybe(a: string): string | undefined;
-      export declare function mixed(a: string): string | boolean;
-      export declare function literal(a: string): "a" | "b";
-      export declare function unsafe(a: string): any;
-      export declare function object(a: string): object;
-      export declare function useKey(a: string): string;`,
-    "string.tsx": app("fmt(a)", "key", "b", "/* 🐈 */"),
-    "boolean.tsx": app("check(a)"),
-    "number.tsx": app("count(a)"),
-    "hook.ts": `import {fmt,calc} from "./lib";
-      export function useData(a: string,b: string){
-        "use memo";
-        const key=fmt(a);
-        return calc(key,b);
-      }`,
-    "nullable.tsx": app("maybe(a)"),
-    "mixed.tsx": app("mixed(a)"),
-    "literal.tsx": app("literal(a)"),
-    "any.tsx": app("unsafe(a)"),
-    "assertion.tsx": app("unsafe(a) as string"),
-    "object.tsx": app("object(a)"),
-    "shadow.tsx": app("fmt(a)", "key", "b", "const String = fmt;"),
-    "unchanged.tsx": app("fmt(a)", "key", "a"),
-    "stillShared.tsx": app("fmt(a)", "key", "[key,b]"),
-    "together.tsx": app("fmt(a)", "key", "flag", "const flag = check(b);"),
-    "unknown.tsx": app("unresolved(a)"),
-    "unsafeAnnotation.tsx": app("unsafe(a)").replace("const key =", "const key: string ="),
-    "converted.tsx": app("String(fmt(a))"),
-    "hookResult.tsx": app("useKey(a)"),
-    "optout.tsx": app("fmt(a)", "key", "b", '"use no memo";'),
-  };
-  const reports = oxlint(files, {}, { ["react-memo/" + name]: "warn" })
-    .filter((r) => r.rule === name)
-    .sort((a, b) => a.file.localeCompare(b.file));
-  assert.deepEqual(
-    reports.map((r) => [r.file, r.severity, r.line]),
-    [
-      ["boolean.tsx", "warning", 6],
-      ["hook.ts", "warning", 5],
-      ["number.tsx", "warning", 6],
-      ["string.tsx", "warning", 6],
-      ["together.tsx", "warning", 6],
-    ],
-  );
-  for (const [i, wrap] of ["Boolean", "String", "Number", "String"].entries()) {
-    assert.ok(reports[i].message.includes(wrap + "(key)"));
-    assert.match(reports[i].message, /\[a, b\].*key. は \[a\]/);
-  }
-  assert.match(reports[4].message, /String\(key\).*Boolean\(flag\).*key. は \[a\].*flag. は \[b\]/);
 });
