@@ -110,6 +110,12 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
+### v0.6.0 から v0.6.1 への更新
+
+同梱の Compiler を [0.164.0](https://github.com/react/compiler/commit/1b0219680d63876a5254cb44dea15bc566f69f43)（`0.164.0-memo-ir.2`）に更新した。[分岐やループごとの解析状態のコピーを減らす修正](https://github.com/react/compiler/commit/1f659ca78d51a55893db7761dbe682ed40e50bdf)で、大きな関数のコンパイルが速くなる。`no-wide-memo-scope` でも、複数の修正候補をまとめて再コンパイルし、候補のある関数だけキャッシュを調べるようにした。
+
+`devDependencies` の URL を [react-memo-lint-0.6.1.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.6.1/react-memo-lint-0.6.1.tgz) に変更し、ロックファイルを更新する。設定変更は不要。Compiler の更新で生成コードや診断が変わることがあるため、`npx oxlint` とビルドを再実行する。
+
 ### v0.5.1 から v0.6.0 への更新
 
 `reactMemoLint()` で [`react-memo/no-wide-memo-scope`](docs/memo-scope.md) が既定でエラーになる。メモ化の範囲を狭められる箇所があると、これまで通っていた Oxlint や CI が更新後に失敗することがある。
