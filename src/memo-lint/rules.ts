@@ -6,6 +6,7 @@ import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
 import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
+import { withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { RULES } from "./memo-lint.js";
@@ -64,7 +65,10 @@ function memoRule(rule: string): CreateRule {
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message: finding.message,
+              message:
+                rule === "require-compilation"
+                  ? withRepair(rule, finding.message, finding.kind)
+                  : finding.message,
             });
           }
         },

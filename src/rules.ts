@@ -1,6 +1,7 @@
 import type { Context, CreateRule, Definition } from "@oxlint/plugins";
 import type { Node, MaybeNode, FunctionNode } from "./ast.js";
 import { expressionTypes } from "./types.js";
+import { withRepair, type RepairRule } from "./repair.js";
 import { suppressesReact } from "./suppression.js";
 import { TypeFlags } from "typescript/sync";
 import {
@@ -19,14 +20,15 @@ import { noManualMemoization } from "./no-manual-memoization.js";
 
 const effects = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 
-function rule(message: string, create: CreateRule["create"]): CreateRule {
+function rule(name: RepairRule, message: string, create: CreateRule["create"]): CreateRule {
   return {
-    meta: { type: "problem", schema: [], messages: { violation: message } },
+    meta: { type: "problem", schema: [], messages: { violation: withRepair(name, message) } },
     create,
   };
 }
 
 const noCompilerOptOut = rule(
+  "no-compiler-opt-out",
   "React Compiler の対象から外すディレクティブを削除してください。",
   (context) => ({
     ExpressionStatement(node) {
@@ -38,6 +40,7 @@ const noCompilerOptOut = rule(
 );
 
 const noLintSuppression = rule(
+  "no-lint-suppression",
   "React のルールや lint 全体を無効にするコメントを削除してください。",
   (context) => ({
     Program() {
@@ -112,7 +115,8 @@ function dependencyOrigin(
 }
 
 const noEffectDerivedDependencies = rule(
-  "effect の依存配列には props、state、安定した hook の戻り値かその要素を直接指定してください。",
+  "no-effect-derived-dependencies",
+  "effect だけの計算は中に移し、依存配列には props、state、安定した hook の戻り値かその要素を直接指定してください。",
   (context) => {
     const source = context.sourceCode;
     return {
@@ -228,6 +232,7 @@ function existingOrPrimitive(
 }
 
 const noUnstableJsxMapProps = rule(
+  "no-unstable-jsx-map-props",
   "map では単一の JSX 要素を返し、新しいオブジェクトや関数を作る処理は子コンポーネントに移してください。",
   (context) => {
     const source = context.sourceCode;

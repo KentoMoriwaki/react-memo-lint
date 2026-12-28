@@ -232,6 +232,100 @@ test("a compiled function without its snapshot is an error, not a clean result",
     );
 });
 
+test("Oxlint gives each custom rule its documented repair step and a working anchor", () => {
+  const guide = readFileSync(new URL("../docs/memo-lint.md", import.meta.url), "utf8");
+  const reports = oxlint(
+    {
+      "mixed.tsx": `import {useEffect, useMemo, useState} from "react";
+import {useData} from "library";
+import {useItems} from "ui";
+import {fmt, calc} from "./lib";
+// eslint-disable-next-line react-hooks/exhaustive-deps
+export function View({a, items}) {
+  const list = useMemo(() => items, [items]);
+  const data = useData();
+  const key = fmt(a);
+  const pair = useState(0);
+  const result = calc(key, pair[0]);
+  const value = useItems();
+  useEffect(() => log(value), [value, result]);
+  return list.map(i => <Row key={i} value={{i}} data={data}/>);
+}
+export function Other(props) { props.x = 0; return <p/>; }
+export function OptOut() { "use no memo"; return <p/>; }
+export function useValue() { return null; }`,
+    },
+    { contracts: { "ui#useItems": { returns: "unstable" } } },
+  );
+  const steps = new Map();
+  for (const { rule, message } of reports) {
+    if (!/^(no-|require-)/.test(rule)) continue;
+    const [, step, anchor] =
+      message.match(
+        /\[手順 ([\d.]+)\] 修正前に読む → node_modules\/react-memo-lint\/docs\/memo-lint\.md#([a-z-]+)$/,
+      ) ?? [];
+    assert.ok(step, message);
+    assert.doesNotMatch(message, /最小番号|全件再検査/);
+    assert.equal(anchor, rule);
+    const intro = guide.split(`## ${anchor}\n\n`)[1]?.split("\n")[0];
+    assert.match(intro, /まとめて.*再検査/);
+    if (!step.startsWith("1.")) assert.match(intro, /0 件.*増えたら戻す/);
+    steps.set(rule, step);
+  }
+  const documented = [...guide.matchAll(/^\| ([\d.]+) +\| \[((?:no-|require-)[a-z-]+)\]/gm)];
+  assert.equal(steps.size, 11);
+  assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
+});
+
+test("keep what each hook reads and move independent calculations together", () => {
+  const values = `const one = build(a);
+    const two = build(b);
+    const three = build(c);`;
+  const effect = `const label = format(title);
+    useEffect(() => { notify(label); });`;
+  function panel(body) {
+    return `import { useEffect, useState } from "react";
+      import { build, finish, format, notify } from "./lib";
+      export function Panel({a, b, c, title}) {
+        ${body}
+        const result = finish(one, two, three);
+        return <div>{result}</div>;
+      }`;
+  }
+  const reports = oxlint({
+    "before.tsx": panel(values + effect),
+    "after.tsx": panel(effect + values),
+    "mixed.tsx": panel(
+      values +
+        effect.replace("format(title)", "format(one)") +
+        "const [n] = useState(title ? format(two) : 0);",
+    ),
+  });
+  assert.deepEqual(
+    reports.filter((r) => r.file === "after.tsx"),
+    [],
+  );
+  const before = reports.filter((r) => r.file === "before.tsx");
+  assert.equal(before.length, 3);
+  for (const { rule, message } of before) {
+    assert.equal(rule, "no-dropped-memoization");
+    assert.match(message, /hook が読む宣言.*`label`.*依存は確認できません/);
+    assert.match(message, /使わない計算だけをまとめて.*hook の後に移して/);
+    assert.doesNotMatch(message, /"use memo"/);
+  }
+
+  // The callback captures a derived value, the next hook reads another one.
+  const mixed = reports.filter((r) => r.file === "mixed.tsx").sort((a, b) => a.line - b.line);
+  assert.equal(mixed.length, 3);
+  assert.match(mixed[0].message, /hook `useEffect`（L\d+）の引数.*`one` を参照/);
+  assert.match(mixed[1].message, /hook `useState`（L\d+）の引数.*`two` を参照/);
+  for (const { message } of mixed.slice(0, 2)) {
+    assert.match(message, /参照を確認.*後に移して.*移せない場合だけ.*"use memo"/);
+  }
+  assert.match(mixed[2].message, /`three` への依存は確認できません/);
+  assert.doesNotMatch(mixed[2].message, /"use memo"/);
+});
+
 test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
   const reports = oxlint(sources, { contracts });

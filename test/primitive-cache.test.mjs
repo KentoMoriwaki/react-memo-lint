@@ -33,7 +33,7 @@ function example(params, body) {
     (_, props) => props,
     (a) => {
       calls.fmt++;
-      return a.trim();
+      return a == null ? a : a.trim();
     },
     (key) => {
       calls.calc++;
@@ -94,6 +94,50 @@ test("a separate consumer guard does not imply the producer is still cached", ()
         expr,
       );
     }
+  }
+});
+
+const conversions = [
+  ["v === undefined ? undefined : String(v)", undefined],
+  ['String(v) as "x" | "y"', "y"],
+  ["v == null ? null : String(v)", null],
+  ["v === undefined ? undefined : (String(v) as typeof v)", undefined],
+];
+
+function conversionExample(expr) {
+  return example(
+    "a,b",
+    `
+      const v = fmt(a);
+      const key = ${expr};
+      const x = calc(key, b);
+      return <div x={x} />;
+    `,
+  );
+}
+
+test("guarded and literal conversions preserve the value and cache both calls", () => {
+  for (const [expr, value] of conversions) {
+    const { render, calls, row } = conversionExample(expr);
+    assert.deepEqual(row("v").inputs, ["a"], expr);
+    assert.deepEqual(row("x").inputs, ["b", "key"], expr);
+    assert.equal(render({ a: "x", b: 1 }).x, "x");
+    assert.equal(render({ a: " x", b: 1 }).x, "x");
+    assert.equal(render({ a: " x", b: 2 }).x, "x");
+    assert.deepEqual(calls, { fmt: 2, calc: 2 }, expr);
+    assert.equal(render({ a: value, b: 2 }).x, value, expr);
+  }
+});
+
+test("short-circuiting keeps a shared cache and choosing between literals loses the producer cache", () => {
+  for (const [expr, inputs, expected] of [
+    ["v && String(v)", ["a", "b"], { fmt: 2, calc: 2 }],
+    ['v === "x" ? "x" : "y"', ["b", "key"], { fmt: 3, calc: 2 }],
+  ]) {
+    const { render, calls, row } = conversionExample(expr);
+    assert.deepEqual(row("x").inputs, inputs, expr);
+    for (const b of [1, 2, 2]) render({ a: "x", b });
+    assert.deepEqual(calls, expected, expr);
   }
 });
 
@@ -177,4 +221,63 @@ test("changing the value can free an intervening comparison without moving it", 
     assert.equal(render({ a: "A", b: "B", view: "week" }).day, false);
     assert.deepEqual(calls, split ? { fmt: 1, calc: 1 } : { fmt: 2, calc: 2 });
   }
+});
+
+test("a primitive declaration fixes both kinds of unfrozen values before moving or extracting", () => {
+  function panel(declarations) {
+    const source = `import { useState } from "react";
+      import { fmt, calc, read } from "./lib";
+      export function Panel({a}) {
+        ${declarations}
+        const result = calc(key, b);
+        return <div>{result}</div>;
+      }`;
+    return analyzeSource("panel.tsx", source).functions[0];
+  }
+  for (const [initial, fallback] of [
+    ["0", "hook の後に移して"],
+    ["read(key)", '"use memo"'],
+  ]) {
+    const hook = `const [b] = useState(${initial});`;
+    const before = panel(`const key = fmt(a); ${hook}`);
+    assert.equal(before.dropped.length, 1);
+    const { message } = before.dropped[0];
+    assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
+    assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+
+    for (const declaration of [
+      "const key = String(fmt(a));",
+      ...conversions.map(([expr]) => `const v = fmt(a); const key = ${expr};`),
+    ]) {
+      const fixed = panel(`${declaration} ${hook}`);
+      assert.deepEqual(fixed.dropped, [], declaration);
+      assert.deepEqual(fixed.computations.find((r) => r.name === "result").inputs, ["b", "key"]);
+    }
+  }
+  const moved = panel("const [b] = useState(0); const key = fmt(a);");
+  assert.deepEqual(moved.dropped, []);
+  for (const name of ["key", "result"]) {
+    assert.deepEqual(moved.computations.find((r) => r.name === name).inputs, ["a", "b"]);
+  }
+});
+
+test("extracting just one intermediate can introduce a dropped scope", () => {
+  function dropped(body, helper = "") {
+    const source = `import { fmt, calc, extra } from "./lib";
+      ${helper}
+      export function Panel({a,b,c}) {
+        ${body}
+        const result = calc(key, b, value);
+        return <div>{result}</div>;
+      }`;
+    return analyzeSource("panel.tsx", source).functions.at(-1).dropped;
+  }
+  const helper = 'function useKey(a) { "use memo"; return fmt(a); }';
+  const value = "const value = extra(c);";
+  const hook = "const key = useKey(a);";
+  assert.deepEqual(dropped(value + "const key = fmt(a);"), []);
+  const extracted = dropped(value + hook, helper);
+  assert.equal(extracted.length, 1);
+  assert.match(extracted[0].message, /value.*useKey[^]*hook の後に移して/);
+  assert.deepEqual(dropped(hook + value, helper), []);
 });

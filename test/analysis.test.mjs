@@ -29,7 +29,7 @@ test("a compiled function can lose a scope without losing its other caches", () 
   assert.equal(fn.dropped[0].loc.line, 3);
   assert.match(
     fn.dropped[0].message,
-    /useState.*layoutCards.*\n.*入力.*\n再計算.*\n.*してください。$/s,
+    /useState.*layoutCards.*\n.*入力.*\n再計算.*\n.*してください。\n\[手順 3\].*#no-dropped-memoization$/s,
   );
   assert.ok(fn.computations.some((cache) => cache.name === "return" && cache.condition));
   assert.deepEqual(fn.computations.find((row) => row.name === "return").inputs, [

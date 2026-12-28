@@ -51,7 +51,7 @@ test("Vite checks actual client and SSR transforms, including dropped memoizatio
     );
     await assert.rejects(
       bundle(dropped, { ssr }),
-      /a\.tsx:3:3 \[react-memo\/no-dropped-memoization\][^]*files → return/,
+      /a\.tsx:3:3 \[react-memo\/no-dropped-memoization\][^]*files → return[^]*String\(\)[^]*\[手順 3\]/,
     );
   }
 });
@@ -59,20 +59,23 @@ test("Vite checks actual client and SSR transforms, including dropped memoizatio
 test("Vite rejects compiler failures, opt-outs and builds without any successful transform", async () => {
   await assert.rejects(
     bundle("export function A({n}: {n: {x: number}}) { n.x = 1; return <p>{n.x}</p>; }"),
-    /rejected a transform:[^]*\[CompileError\]/,
+    /rejected a transform:[^]*\[CompileError\][^]*\[手順 2\.1\]/,
   );
   await assert.rejects(
     bundle("export function A() { 'use no memo'; return <p/>; }"),
-    /rejected a transform:[^]*\[CompileSkip\]/,
+    /rejected a transform:[^]*\[CompileSkip\][^]*\[手順 1\.3\]/,
   );
   await assert.rejects(bundle("export const value = 1;"), /No CompileSuccess events/);
 });
 
 test("Vite catches unselected functions and suppressed rules even alongside successes", async () => {
-  await assert.rejects(bundle(counter + "\n" + unselected), /a\.tsx:2:27 \[Unselected\] A/);
+  await assert.rejects(
+    bundle(counter + "\n" + unselected),
+    /a\.tsx:2:27 \[Unselected\] A[^]*\[手順 2\.2\]/,
+  );
   await assert.rejects(
     bundle("/* oxlint-disable */\n" + counter),
-    /a\.tsx:1:1 \[react-memo\/no-lint-suppression\]/,
+    /a\.tsx:1:1 \[react-memo\/no-lint-suppression\][^]*\[手順 1\.1\]/,
   );
   await assert.rejects(
     bundle("/* eslint-disable react-memo/require-compilation */\n" + counter),

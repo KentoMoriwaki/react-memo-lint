@@ -463,87 +463,40 @@ function rootsOf(place: Place, transitive: boolean, flow: Flow) {
   }));
 }
 
-/** hook の引数が、from 以降（before より前）に作った値に依存しているか */
 /**
- * hook を、根（from で宣言）より前に移せるか。
- * hook の引数が読む変数のうち、根より後ろで宣言したものは、次のどちらかなら一緒に動かせる:
- *   - 一緒に移す hook（moving）の戻り値
- *   - それ自身が根に依存しない宣言（`const open = state.open` など）。これは carry として返す
- * 根か、根から作った値に依存していれば、移せない。
+ * hook の引数から、報告する値まで参照を逆にたどる。
+ * 値の後にある呼び出しを hook が使っていても、その呼び出しが値を読むとは限らない。
+ * hook の前に残す宣言と、値そのものへの依存を区別する。
  */
-const CREATING = new Set([
-  "CallExpression",
-  "MethodCall",
-  "NewExpression",
-  "ObjectExpression",
-  "ArrayExpression",
-  "FunctionExpression",
-  "ObjectMethod",
-  "JsxExpression",
-  "JsxFragment",
-  "TaggedTemplateExpression",
-]);
-
-/** その宣言の値が、from 以降の範囲で、何も作らずに（読み出し、分割代入、条件だけで）できているか */
-function cheapDeclaration(id: number, from: number, flow: Flow) {
+function hookInputs(hook: Hook, root: Local & { identifierId: number }, flow: Flow) {
+  const reads: Local[] = [];
   const seen = new Set<number>();
-  const queue = [id];
+  const queue = (hook.instr.value.args ?? []).map((a) => (a.kind === "Spread" ? a.place : a));
   while (queue.length) {
-    const cur = queue.pop()!;
-    if (seen.has(cur)) continue;
-    seen.add(cur);
-    const def = flow.defs.get(cur);
-    if (def == null || def < from) continue;
-    const instr = flow.defInstr.get(cur);
-    if (instr) {
-      if (CREATING.has(instr.value.kind)) return false;
-      for (const op of operandPlaces(instr))
-        if (op.identifier.id !== cur) queue.push(op.identifier.id);
-    }
-    for (const op of flow.phiOperands.get(cur) ?? []) queue.push(op.identifier.id);
-  }
-  return true;
-}
-
-function movability(hook: Hook, from: number, moving: Set<number>, flow: Flow) {
-  const carry = new Map<number, Pick<Local, "id" | "name" | "loc">>();
-  const seen = new Set<number>();
-  const queue = [...(hook.instr.value.args ?? []).map((a) => (a.kind === "Spread" ? a.place : a))];
-  // 関数式の引数は、つかんだ外の値をたどる
-  while (queue.length) {
-    const p = queue.pop()!;
-    const id = p.identifier.id;
+    const id = queue.pop()!.identifier.id;
     if (seen.has(id)) continue;
     seen.add(id);
-    const local = flow.locals.get(id);
-    if (local) {
-      if (local.id < from || local.id >= hook.id) continue;
-      if (local.id === from) return { movable: false, carry: [] };
-      const src = local.sourceId != null ? flow.byLvalue.get(local.sourceId) : null;
-      if (src && moving.has(src.id)) continue; // 一緒に移す hook の戻り値
-      // 一緒に移せるのは、プロパティの読み出しや分割代入だけでできた宣言（`const open = state.open` など）。
-      // 関数の呼び出しや new で作った値は、それ自体が直す対象なので、一緒には移さない
-      if (!cheapDeclaration(id, from, flow)) return { movable: false, carry: [] };
-      carry.set(id, { name: local.name, loc: local.loc, id: local.id });
-      // その宣言が読む値もたどる（根に届けば移せない）
-      const decl = flow.defInstr.get(id);
-      if (decl) for (const op of operandPlaces(decl)) if (op.identifier.id !== id) queue.push(op);
-      continue;
-    }
+    if (id === root.identifierId) return { usesRoot: true, reads };
     const def = flow.defs.get(id);
-    if (def == null || def < from) continue;
-    if (def === from) return { movable: false, carry: [] };
+    // 分岐の合流点（phi）は、直後の hook と同じ命令番号を持ちうる。
+    if (def == null || def < root.id || def > hook.id) continue;
+    const local = flow.locals.get(id);
+    if (local) reads.push(local);
     const instr = flow.defInstr.get(id);
-    if (instr && moving.has(instr.id)) continue;
-    if (instr) for (const op of operandPlaces(instr)) queue.push(op);
+    if (instr) {
+      // 分割代入の他の代入先は入力ではない。関数式では外から捕捉した値をたどる。
+      const source = sourcePlace(instr);
+      if (source) queue.push(source);
+      else queue.push(...operandPlaces(instr));
+    }
     for (const op of flow.phiOperands.get(id) ?? []) queue.push(op);
   }
-  return { movable: true, carry: [...carry.values()] };
+  return { usesRoot: false, reads };
 }
 
 /**
  * 単位の中で、hook より前に作られ、hook より後ろで「書き換えられるかも」とされた値（根）を集める。
- * 根ごとに: 書き換えられうるとされた場所、またいだ hook、hook を根より前に移せるか。
+ * 根ごとに: 書き換えられうるとされた場所、またいだ hook、hook の引数が根を使うか。
  */
 function crossingRoots(scope: MemoScope, ctx: Context) {
   const { instrs, names, flow, hookDerived } = ctx;
@@ -614,10 +567,7 @@ function crossingRoots(scope: MemoScope, ctx: Context) {
         restParam: !!r.restParam,
         via: r.via ?? [],
         endpoints: r.endpoints.sort((a, b) => a.id - b.id).map(({ loc, what }) => ({ loc, what })),
-        hooks: hooks.map((h) => {
-          const m = movability(h, r.id, new Set(hooks.map((x) => x.id)), flow);
-          return { name: h.name, loc: h.loc, movable: m.movable, carry: m.carry };
-        }),
+        hooks: hooks.map((h) => ({ name: h.name, loc: h.loc, ...hookInputs(h, r, flow) })),
       };
     })
     .sort((a, b) => (a.loc?.line ?? 0) - (b.loc?.line ?? 0));

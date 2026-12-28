@@ -300,28 +300,27 @@ function droppedMemoFindings(
           };
         }
         const message = `${name}（${lineOf(r.loc)}）は frozen ではありません（hook の戻り値ではない）。hook ${listUpTo(crossed, 3)} をまたいだ後で、${through ? `${name} を使う関数が${through}、` : ""}${listUpTo(where, 3)} に渡され、書き換えられるかもしれないとされています。`;
-        if (r.hooks.every((h) => h.movable)) {
-          const carry = [
-            ...new Map(r.hooks.flatMap((h) => h.carry ?? []).map((c) => [c.name, c])).values(),
-          ].sort((a, b) => a.id - b.id);
-          const reads = carry.length
-            ? `間の hook は ${name} に依存していません（hook が読む、${name} より後ろの宣言: ${carry.map((c) => `\`${c.name}\`（${lineOf(c.loc)}）`).join("、")}）。`
-            : `間の hook は ${name} に依存していません。`;
+        const blocker = r.hooks.find((h) => h.usesRoot);
+        if (!blocker) {
+          const reads = [...new Set(r.hooks.flatMap((h) => h.reads))].sort((a, b) => a.id - b.id);
+          const declarations = reads.map((c) => `\`${c.name}\`（${lineOf(c.loc)}）`);
+          const note = reads.length
+            ? `間の hook が読む宣言は ${listUpTo(declarations, 3)} です。`
+            : "";
           return {
             ...base,
             kind: "unfrozen-across-hooks",
             loc: r.loc,
-            facts: { ...facts, hookReads: carry.map((c) => at(c.name, c.loc)) },
-            message: `${message}${reads}${unitText}`,
+            facts: { ...facts, hookReads: reads.map((c) => at(c.name, c.loc)) },
+            message: `${message}${note}間の hook の引数から ${name} への依存は確認できませんでした。${unitText}`,
           };
         }
-        const blocker = r.hooks.find((h) => !h.movable)!;
         return {
           ...base,
           kind: "unfrozen-hook-input",
           loc: r.loc,
           facts: { ...facts, dependentHook: at(blocker.name, blocker.loc) },
-          message: `${message}hook \`${blocker.name}\`（${lineOf(blocker.loc)}）の引数が、${name} 以降の計算に依存しています。${unitText}`,
+          message: `${message}hook \`${blocker.name}\`（${lineOf(blocker.loc)}）の引数が直接または間接に ${name} を参照しています。${unitText}`,
         };
       }),
     ];
