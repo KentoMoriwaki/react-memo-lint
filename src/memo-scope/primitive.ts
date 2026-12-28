@@ -1,8 +1,21 @@
 import { getTokenAtPosition } from "typescript/ast";
 import { TypeFlags as F } from "typescript/sync";
-import { programFor } from "../../dist/types.js";
+import { programFor } from "../types.js";
 
-function conversion(type) {
+import type { Type } from "typescript/sync";
+import type * as t from "@babel/types";
+import type { Fn, Statement } from "./graph.js";
+
+interface Binding {
+  id: t.Identifier;
+  name: string;
+  raw: string;
+  shorthand: boolean;
+  declaration: string;
+}
+export type Cuts = Map<Statement, ReturnType<typeof replacement>>;
+
+function conversion(type: Type) {
   let builtin,
     optional = false,
     literal = false;
@@ -30,31 +43,35 @@ function conversion(type) {
 
 // Rename just the selected bindings, preserving the original initializer,
 // the property keys, and the source positions of sibling bindings.
-function replacement(source, s, bindings) {
-  const offsets = [[0, s.node.start]];
+export function replacement(source: string, s: Statement, bindings: Binding[]) {
+  const offsets: [number, number | null][] = [[0, s.start]];
   let text = "",
-    cursor = s.node.start;
+    cursor = s.start;
   for (const { id, name, raw, shorthand } of bindings) {
-    text += source.slice(cursor, id.start);
+    text += source.slice(cursor, id.start!);
     if (shorthand) text += name + ": ";
-    offsets.push([text.length, id.start]);
+    offsets.push([text.length, id.start!]);
     text += raw;
-    cursor = id.start + name.length;
+    cursor = id.start! + name.length;
     offsets.push([text.length, cursor]);
   }
-  text += source.slice(cursor, s.node.end);
+  text += source.slice(cursor, s.end);
   if (!text.endsWith(";")) text += ";";
   offsets.push([text.length, null]);
-  for (const { declaration } of bindings) text += "\n" + declaration;
+  const indent = source
+    .slice(source.lastIndexOf("\n", s.start - 1) + 1, s.start)
+    .match(/^[ \t]*/)![0];
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  for (const { declaration } of bindings) text += newline + indent + declaration;
   return { bindings, offsets, replacement: text };
 }
 
-function candidates(st, names) {
-  const out = [];
+function candidates(st: Statement[], names: Set<string>) {
+  const out: { s: Statement; id: t.Identifier; shorthand: boolean }[] = [];
   for (const s of st) {
-    if (!s.movable || s.node.declarations?.length !== 1) continue;
-    const { id } = s.node.declarations[0];
-    function add(id, shorthand = false) {
+    if (!s.movable || s.declarations?.length !== 1) continue;
+    const { id } = s.declarations[0];
+    function add(id: t.Node | null, shorthand = false) {
       if (id?.type === "Identifier" && names.has(id.name)) out.push({ s, id, shorthand });
     }
     if (id.type === "ObjectPattern") {
@@ -66,7 +83,7 @@ function candidates(st, names) {
         )
       )
         continue;
-      for (const p of id.properties) add(p.value, p.shorthand);
+      for (const p of id.properties) if (p.type === "ObjectProperty") add(p.value, p.shorthand);
     } else if (id.type === "ArrayPattern") {
       if (id.elements.some((item) => item && item.type !== "Identifier")) continue;
       for (const item of id.elements) add(item);
@@ -77,8 +94,14 @@ function candidates(st, names) {
 
 // The temporary preserves single evaluation and lets us verify the
 // original producer separately from the cheap conversion.
-export function primitiveCuts(file, source, { fn, st }, names) {
-  const cuts = new Map();
+export function primitiveCuts(
+  file: string,
+  source: string,
+  { fn, st }: { fn: Fn; st: Statement[] },
+  names: Set<string>,
+) {
+  const cuts: Cuts = new Map();
+  if (!names.size) return cuts;
   const targets = candidates(st, names);
   if (!targets.length) return cuts;
   const program = programFor(file, source);
@@ -88,14 +111,15 @@ export function primitiveCuts(file, source, { fn, st }, names) {
   if (!sf) return cuts;
   const checker = program.getProject().checker;
   const types = checker.getTypeAtLocation(
-    targets.map(({ id }) => getTokenAtPosition(sf, id.start)),
+    targets.map(({ id }) => getTokenAtPosition(sf, id.start!)!),
   );
-  const byStatement = new Map();
+  const byStatement = new Map<Statement, Binding[]>();
   for (const [i, { s, id, shorthand }] of targets.entries()) {
     const how = types[i] && conversion(types[i]);
     if (!how || fn.scope.getBinding(how.builtin) || fn.scope.getBinding("undefined")) continue;
-    const raw = id.name + "Value";
-    if (source.includes(raw) || !source.startsWith(id.name, id.start)) continue;
+    if (!source.startsWith(id.name, id.start!)) continue;
+    let raw = id.name + "Value";
+    for (let suffix = 2; source.includes(raw); suffix++) raw = id.name + "Value" + suffix;
     const { builtin, literal, optional } = how;
     const rhs =
       (optional ? raw + " === undefined ? undefined : " : "") +
@@ -104,7 +128,7 @@ export function primitiveCuts(file, source, { fn, st }, names) {
       raw +
       ")" +
       (literal ? " as typeof " + raw : "");
-    const declaration = "const " + source.slice(id.start, id.end) + " = " + rhs + ";";
+    const declaration = "const " + source.slice(id.start!, id.end!) + " = " + rhs + ";";
     const bindings = byStatement.get(s) ?? [];
     bindings.push({ id, name: id.name, shorthand, raw, declaration });
     byStatement.set(s, bindings);

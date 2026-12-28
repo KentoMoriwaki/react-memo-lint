@@ -27,7 +27,7 @@ interface Row {
   generated: string;
 }
 
-class InspectionError extends Error {}
+export class InspectionError extends Error {}
 
 export function parse(filename: string, source: string) {
   return parseSync(source, {

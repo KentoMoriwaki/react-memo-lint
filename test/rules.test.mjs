@@ -48,6 +48,7 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
     }
     for (const name of [
       "no-dropped-memoization",
+      "no-wide-memo-scope",
       "require-hook-destructuring",
       "no-unstable-hook-input",
       "no-manual-memoization",

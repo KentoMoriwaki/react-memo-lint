@@ -7,6 +7,7 @@ Oxlint に表示されたルール名で下の表を引く。例えば `react-me
 | ルール                                                            | 調べること                                     |
 | ----------------------------------------------------------------- | ---------------------------------------------- |
 | [no-dropped-memoization](#no-dropped-memoization)                 | hook をまたいでキャッシュが失われた原因        |
+| [no-wide-memo-scope](memo-scope.md)                               | 自動修正で減らせるキャッシュ条件               |
 | [require-compilation](#require-compilation)                       | コンパイル対象に選ばれなかった関数             |
 | [no-bailout](#no-bailout)                                         | Compiler が関数のコンパイルを断念した原因      |
 | [require-hook-destructuring](#require-hook-destructuring)         | 不安定な配列・オブジェクトの宣言時の分割代入   |

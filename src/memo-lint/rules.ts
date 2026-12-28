@@ -1,6 +1,6 @@
 import type { CreateRule, Context } from "@oxlint/plugins";
 import type { Program } from "typescript/sync";
-import type { EventLocation } from "../compile.js";
+import type { Compilation, EventLocation } from "../compile.js";
 import { dirname, resolve } from "node:path";
 import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
@@ -8,6 +8,7 @@ import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
+import { check, type ScopeSuggestion } from "../memo-scope/check.js";
 import { RULES } from "./memo-lint.js";
 import { analyze } from "./analyze.js";
 
@@ -28,8 +29,9 @@ export function selectionFindings(program: Program, file: string, events: EventL
   }));
 }
 
-// Compile once per text. Keep only positions and findings, never the Compiler's IR.
+// Compile once per text. Share the IR with the fixer without pinning it in the cache.
 const analysis = perText<{
+  compilation: WeakRef<Compilation>;
   findings: ReturnType<typeof analyze>;
   locations: EventLocation[];
   selection?: ReturnType<typeof selectionFindings>;
@@ -37,6 +39,7 @@ const analysis = perText<{
   const file = resolve(filename);
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   return {
+    compilation: new WeakRef(result),
     findings: analyze(file, text, result, findProject(dirname(file))),
     locations: result.events.map(({ fnLoc }) => ({ fnLoc })),
   };
@@ -73,6 +76,51 @@ function memoRule(rule: string): CreateRule {
   };
 }
 
-export const memoRules = Object.fromEntries(
-  Object.keys(RULES).map((name) => [name, memoRule(name)]),
-);
+function scopeMessage(report: ScopeSuggestion) {
+  const { name, changes, comparisons, widerComparisons, moves, conversions } = report;
+  const steps = [];
+  if (moves.length) steps.push("宣言の並び替え");
+  if (conversions.length) steps.push("宣言時のプリミティブ変換");
+  const lines = [
+    `\`${name}\` は${steps.join("と")}でメモ化の範囲を狭められます。--fix で適用できます。`,
+  ];
+  for (const [label, items] of [
+    ["依存元", changes],
+    ["直接の比較条件", comparisons],
+    ["直接の比較条件が増える箇所", widerComparisons],
+  ] as const) {
+    if (!items.length) continue;
+    const details = items.map((c) => `\`${c.name}\` ${c.before}→${c.after}`);
+    lines.push(label + "　" + details.join("、"));
+  }
+  return lines.join("\n");
+}
+
+const wideMemoScope: CreateRule = {
+  meta: { type: "problem", schema: [], fixable: "code" },
+  create(context) {
+    return {
+      Program(node) {
+        const { compilation, findings } = analysis(context);
+        const { reports } = check(resolve(context.filename), context.sourceCode.text, {
+          compilation: compilation.deref(),
+          findings,
+        });
+        for (const report of reports) {
+          const { loc, range, text } = report.fix;
+          context.report({
+            node,
+            loc,
+            message: scopeMessage(report),
+            fix: (fixer) => fixer.replaceTextRange(range, text),
+          });
+        }
+      },
+    };
+  },
+};
+
+export const memoRules = {
+  ...Object.fromEntries(Object.keys(RULES).map((name) => [name, memoRule(name)])),
+  "no-wide-memo-scope": wideMemoScope,
+};

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { runOxlint, withProject } from "./oxlint.mjs";
 import { test } from "node:test";
 import { analyzeSource } from "react-memo-lint/analysis";
-import { check } from "../scripts/memo-scope/check.mjs";
+import { check } from "../dist/memo-scope/check.js";
 
 const file = "scope-example.tsx";
 const imports = 'import {build, finish, useData} from "lib";\n';
@@ -166,7 +169,7 @@ export function Card({a,b,c,d}) {
     reports: [report],
   } = check(file, source);
   assert.equal(compiles, 3);
-  assert.deepEqual(report.alternatives, check(file, source, orderOnly).reports);
+  assert.equal(check(file, source, orderOnly).reports.length, 1);
   assert.equal(report.conversions.length, 1);
   assert.deepEqual(report.moves[0].after, ["L7 result", "L6 extra"]);
   assert.deepEqual(
@@ -218,7 +221,7 @@ export function Tile({a,b,d,e,f}){
   assert.deepEqual(report.conversions, [
     {
       line: 7,
-      replacement: "const {tag: tagValue,payload}=pair(b);\nconst tag = String(tagValue);",
+      replacement: "const {tag: tagValue,payload}=pair(b);\n  const tag = String(tagValue);",
     },
   ]);
   assert.deepEqual(report.comparisons, [
@@ -241,7 +244,7 @@ export function Item({a,b}){
   } = check(file, source);
   assert.equal(
     report.conversions[0].replacement,
-    "const {tag: labelValue,amount: amountValue,detail}=parseItem(a);\nconst label = String(labelValue);\nconst amount = Number(amountValue);",
+    "const {tag: labelValue,amount: amountValue,detail}=parseItem(a);\n  const label = String(labelValue);\n  const amount = Number(amountValue);",
   );
   assert.deepEqual(report.changes.map((c) => c.name).sort(), ["amount", "detail", "label"]);
   assert.deepEqual(report.widerComparisons, [{ line: 5, name: "result", before: 2, after: 3 }]);
@@ -260,4 +263,116 @@ export function Tile({a}){
   return <div onClick={handler}/>;
 }`;
   assert.equal(check(file, source).candidates, 0);
+});
+
+test("reads through a local alias stay before a possible mutation", () => {
+  const source = component(
+    "const alias=item; const width=alias.length; const extra=build(c); const result=finish(item,b);",
+  ).replace("data-y={extra}", "data-y={extra} data-width={width}");
+  const {
+    reports: [{ fix }],
+  } = check(file, source);
+  const fixed = source.slice(0, fix.range[0]) + fix.text + source.slice(fix.range[1]);
+  assert.ok(fixed.indexOf("width=alias.length") < fixed.indexOf("result=finish(item,b)"));
+  assert.ok(fixed.indexOf("result=finish(item,b)") < fixed.indexOf("extra=build(c)"));
+});
+
+test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF", () => {
+  const source = [
+    "// 🎨 タイル",
+    typed("string | undefined")
+      .replace("const token = convert(a);", "const tokenValue = 1;\n  const token = convert(a)")
+      .replace("finish(token,b)", "finish(token,b,tokenValue)"),
+    "export function Card({a,b,c}) {",
+    "  const item = build(a)",
+    "  // 説明",
+    "  const extra = build(c) // 補足",
+    "  const result = finish(item,b)",
+    "  return <div data-x={result} data-y={extra} />",
+    "}",
+  ]
+    .join("\n")
+    .replaceAll("\n", "\r\n");
+  withProject({ [file]: source }, {}, (root) => {
+    const read = () => readFileSync(join(root, "src", file), "utf8");
+    const before = runOxlint(root).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
+    assert.equal(before.length, 2);
+    assert.ok(before.every((d) => d.severity === "error" && d.message.includes("--fix")));
+    assert.match(before[0].message, /token.*2→1/);
+    assert.match(before[1].message, /item.*3→2/);
+    runOxlint(root, { "react-memo/no-wide-memo-scope": "off" }, true);
+    assert.equal(read(), source);
+    runOxlint(root, {}, true);
+    const fixed = read();
+    assert.equal(
+      fixed,
+      source
+        .replace(
+          "const token = convert(a)",
+          "const tokenValue2 = convert(a);\r\n  const token = tokenValue2 === undefined ? undefined : String(tokenValue2);",
+        )
+        .replace(
+          "// 説明\r\n  const extra = build(c) // 補足\r\n  const result = finish(item,b)",
+          "const result = finish(item,b);\r\n  // 説明\r\n  const extra = build(c); // 補足",
+        ),
+    );
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+    runOxlint(root, {}, true);
+    assert.equal(read(), fixed);
+  });
+});
+
+test("Oxlint skips failed and dropped functions even when their rules are off", () => {
+  const good = component("const extra = build(c); const result = finish(item,b);").slice(
+    imports.length,
+  );
+  const dropped = good
+    .replace("Card", "Dropped")
+    .replace("const item", "const files = build(a); const [placed] = useState(0); const item")
+    .replace("data-y={extra}", "data-y={extra} data-files={finish(files,placed)}");
+  const failed = good.replace("Card", "Failed").replace("const item", "a.x=1; const item");
+  const prefix = imports + 'import {useState} from "react";\n' + dropped + "\n" + failed + "\n";
+  withProject({ [file]: prefix + good }, {}, (root) => {
+    const { diagnostics } = runOxlint(root);
+    assert.ok(diagnostics.some((d) => d.rule === "no-dropped-memoization"));
+    assert.ok(diagnostics.some((d) => d.rule === "no-bailout"));
+    const scopes = diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
+    assert.equal(scopes.length, 1);
+    assert.match(scopes[0].message, /Card/);
+    runOxlint(
+      root,
+      { "react-memo/no-dropped-memoization": "off", "react-memo/no-bailout": "off" },
+      true,
+    );
+    const fixed = readFileSync(join(root, "src", file), "utf8");
+    assert.ok(fixed.startsWith(prefix));
+    assert.match(
+      fixed.slice(prefix.length),
+      /const result = finish\(item,b\); const extra = build\(c\);/,
+    );
+  });
+});
+
+test("a useful reorder does not justify an unrelated conversion", () => {
+  const source = component(
+    "const extra=build(c); const result=finish(item,b); const code=encode(a); const label=finish(code);",
+  )
+    .replace("export function", "declare function encode(a:string): string;\nexport function")
+    .replace("data-y={extra}", "data-y={extra} data-label={label}");
+  const {
+    reports: [report],
+  } = check(file, source);
+  assert.deepEqual(report.conversions, []);
+  assert.equal(report.moves.length, 1);
+});
+
+test("an increment inside an argument cannot overtake a read", () => {
+  const source = component("const before=n; const extra=build(c); const result=finish(item,b,n++);")
+    .replace("const item", "let n=0; const item")
+    .replace("data-y={extra}", "data-y={extra} data-before={before}");
+  const {
+    reports: [{ fix }],
+  } = check(file, source);
+  const fixed = source.slice(0, fix.range[0]) + fix.text + source.slice(fix.range[1]);
+  assert.match(fixed, /const before=n;[\s\S]+finish\(item,b,n\+\+\)/);
 });

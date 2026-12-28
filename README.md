@@ -26,8 +26,6 @@ if (result.status === "ok") {
 
 `functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
 
-コンポーネント内の宣言順や primitive の書き方で条件が減る場所を調べるには、リポジトリ内の[メモ化の範囲を調べる試作](docs/memo-scope.md)を使える。
-
 ## 導入
 
 [Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。
@@ -91,6 +89,8 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 - **Oxlint** はファイルごとにコンパイル候補を Compiler の処理結果と照合し、対象漏れを `require-compilation` として報告する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。[報告ごとの直し方](docs/memo-lint.md)も参照。
 - **Vite の変換時**は、実際に変換したコードのコンパイル失敗や、中間表現から検出した `no-dropped-memoization` などをその場で報告する。開発サーバー（`serve`）では HMR や Vitest の SSR 変換を含め、TypeScript を使った対象漏れの照合は行わない。
 - **Vite のビルド時**（`build`）は、さらに `buildEnd` で環境ごとに対象漏れを一括照合する。先行プラグインの変更を含む入力から tsconfig ごとに TypeScript Program を一度だけ作り、別ファイルから JSX で参照される関数も調べる。対象漏れがあれば `Unselected` としてビルドを止める。
+
+[`react-memo/no-wide-memo-scope`](docs/memo-scope.md) は、コンポーネントや hook の宣言を並べ替えたり、宣言時に `String()` などを使ったりして、キャッシュの条件が実際に減る場合にエラーを出す。コンパイル失敗と `no-dropped-memoization` を先に直し、`npx oxlint --fix` と `npx oxlint` をこのルールの報告がなくなるまで繰り返す。
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 

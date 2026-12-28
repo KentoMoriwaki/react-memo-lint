@@ -38,28 +38,36 @@ export function withProject(files, config, run) {
 /** What the real Oxlint reports with the published configuration. */
 export function oxlint(files, config = {}, rules = {}) {
   return withProject(files, config, (root) => {
-    const override = reactMemoLint({ root, rules });
-    override.jsPlugins = [fileURLToPath(import.meta.resolve("react-memo-lint/oxlint"))];
-    writeFileSync(
-      join(root, ".oxlintrc.json"),
-      JSON.stringify({ plugins: [], categories: { correctness: "off" }, overrides: [override] }),
-    );
-    const { stdout, stderr } = spawnSync(
-      join(packageRoot, "node_modules/.bin/oxlint"),
-      ["--format=json", "src"],
-      { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 },
-    );
-    if (!stdout.startsWith("{")) throw new Error(stdout + stderr);
-    const { diagnostics, number_of_files } = JSON.parse(stdout);
+    const { diagnostics, number_of_files } = runOxlint(root, rules);
     if (number_of_files !== Object.keys(files).length)
       throw new Error(`Oxlint read ${number_of_files} files`);
-    return diagnostics.map(({ filename, code, severity, labels, message }) => ({
+    return diagnostics;
+  });
+}
+
+export function runOxlint(root, rules = {}, fix = false) {
+  const override = reactMemoLint({ root, rules });
+  override.jsPlugins = [fileURLToPath(import.meta.resolve("react-memo-lint/oxlint"))];
+  writeFileSync(
+    join(root, ".oxlintrc.json"),
+    JSON.stringify({ plugins: [], categories: { correctness: "off" }, overrides: [override] }),
+  );
+  const { stdout, stderr } = spawnSync(
+    join(packageRoot, "node_modules/.bin/oxlint"),
+    ["--format=json", ...(fix ? ["--fix"] : []), "src"],
+    { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 },
+  );
+  if (!stdout.startsWith("{")) throw new Error(stdout + stderr);
+  const { diagnostics, number_of_files } = JSON.parse(stdout);
+  return {
+    number_of_files,
+    diagnostics: diagnostics.map(({ filename, code, severity, labels, message }) => ({
       file: basename(filename),
       rule: /^react-memo\((.*)\)$/.exec(code)?.[1],
       severity,
       line: labels[0]?.span.line,
       column: labels[0]?.span.column,
       message,
-    }));
-  });
+    })),
+  };
 }
