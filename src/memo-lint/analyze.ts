@@ -15,7 +15,7 @@ export function analyze(
   text: string,
   result: Compilation,
   project: Project | undefined,
-  { vite = false } = {},
+  { vite = false, droppedOnly = false } = {},
 ) {
   let ast: babel.types.File | undefined;
   const astFor = () => (ast ??= parse(filename, text));
@@ -26,8 +26,11 @@ export function analyze(
     compilerVersion: version,
   });
   replay(filename, result.events, lint.logger);
-  const { findings } = lint.result({ files: vite ? [] : [filename], astFor });
+  const { findings } = lint.result({ files: vite || droppedOnly ? [] : [filename], astFor });
   const dropped = findings.filter((f) => f.rule === "no-dropped-memoization");
+  // Scope verification only needs the affected functions. The explanation
+  // would parse the generated code and inspect guards for excluded functions.
+  if (droppedOnly) return dropped;
   if (dropped.length) explainDropped(filename, text, astFor(), result, dropped);
   if (vite && /(?:eslint|oxlint)/.test(text)) {
     for (const comment of astFor().comments ?? []) {

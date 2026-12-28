@@ -231,11 +231,13 @@ export function inspect(
     expressions = false,
     renderCalls,
     includeCovered = false,
+    includeCode = true,
   }: {
     intrinsicJsx?: boolean;
     expressions?: boolean;
     renderCalls?: Map<number, string[]>;
     includeCovered?: boolean;
+    includeCode?: boolean;
   } = {},
 ) {
   const { guards, producers } = cacheBlocks(compiled, success);
@@ -324,6 +326,19 @@ export function inspect(
     const expression = start && sourceExpressions.get(init.node.type + ":" + start.index);
     return [(expression ?? init).toString()];
   }
+  // A single guard can cover many bindings, render calls and JSX sites.
+  const comparisons = new Map<NodePath, Pick<Row, "deps" | "condition">>();
+  function comparison(guard: NodePath) {
+    const cached = comparisons.get(guard);
+    if (cached) return cached;
+    const tests = guards.get(guard)!;
+    const result = {
+      deps: tests.flatMap((test) => dependencies(test)),
+      condition: includeCode && guard.isIfStatement() ? guard.get("test").toString() : null,
+    };
+    comparisons.set(guard, result);
+    return result;
+  }
   const rows: Row[] = [];
   function add(
     name: string,
@@ -333,9 +348,11 @@ export function inspect(
     alias?: NodePath | null,
     site = path,
   ) {
-    const source = originalPath?.isVariableDeclarator()
-      ? originalPath.parentPath.toString()
-      : originalPath?.toString();
+    const source = !includeCode
+      ? ""
+      : originalPath.isVariableDeclarator()
+        ? originalPath.parentPath.toString()
+        : originalPath?.toString();
     const input = originalPath?.isVariableDeclarator()
       ? originalPath.get("init")
       : originalPath?.isReturnStatement()
@@ -344,18 +361,21 @@ export function inspect(
     const guard = site.findParent((p) => guards.has(p));
     const tests = guard && guards.get(guard);
     const hook =
-      input?.isCallExpression() && hookName(input.get("callee").toString().split(".").at(-1));
-    const deps = tests
-      ? tests.flatMap((t) => dependencies(t))
-      : input?.node
-        ? readNames(input, fn)
-        : [];
+      !guard &&
+      input?.isCallExpression() &&
+      hookName(input.get("callee").toString().split(".").at(-1));
     const kind = guard ? "cache" : hook ? "hook" : "read";
+    const { deps, condition } = guard
+      ? comparison(guard)
+      : { deps: input?.node ? readNames(input, fn) : [], condition: null };
+    // Keep the visit order for guards with several output assignments.
+    // comparisonInputs records the last producer encountered for each guard.
     const inputs = tests?.flatMap((test) => comparisonInputs(test)) ?? [];
-    const condition = guard?.isIfStatement() ? guard.get("test").toString() : null;
-    const generated = [condition && "if (" + condition + ")", path.toString(), alias?.toString()]
-      .filter(Boolean)
-      .join("\n");
+    const generated = includeCode
+      ? [condition && "if (" + condition + ")", path.toString(), alias?.toString()]
+          .filter(Boolean)
+          .join("\n")
+      : "";
     const span = originalPath.isJSXOpeningElement() ? originalPath.parentPath : originalPath;
     rows.push({
       guardId: guard?.node.start ?? null,
@@ -491,11 +511,7 @@ export function inspect(
       const start = callStart(path);
       if (!start || !sourceExpressions.has("CallExpression:" + start.index)) return;
       const guard = path.findParent((p) => guards.has(p));
-      if (guard)
-        renderCalls.set(
-          start.index,
-          guards.get(guard)!.flatMap((t) => dependencies(t)),
-        );
+      if (guard) renderCalls.set(start.index, comparison(guard).deps);
     },
   });
   // A guard can cache a whole expression even when its JSX descendants

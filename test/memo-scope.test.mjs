@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { runOxlint, withProject } from "./oxlint.mjs";
 import { test } from "node:test";
 import { analyzeSource } from "react-memo-lint/analysis";
+import { compileSource } from "../dist/compile.js";
 import { check } from "../dist/memo-scope/check.js";
 
 const file = "scope-example.tsx";
@@ -62,6 +63,26 @@ test("a wide but inseparable guard and a hook boundary need no suggestion", () =
     component("const extra = build(c); const result = finish(item,b,extra);"),
   ])
     assert.deepEqual(check(file, source, orderOnly).reports, []);
+});
+
+test("skip mapped code for inseparable and dropped scopes during verification", () => {
+  for (const source of [
+    component("const extra = item.length; const result = finish(item,b,c,extra);"),
+    component("const extra = useData(c); const result = finish(item,b);"),
+  ]) {
+    const compilation = compileSource(file, source, { memoIr: true, sourcemap: true });
+    assert.equal(compilation.events[0].kind, "CompileSuccess");
+    Object.defineProperty(compilation, "map", {
+      get() {
+        assert.fail("the source and HIR suffice to rule out edits");
+      },
+    });
+    assert.deepEqual(check(file, source, { ...orderOnly, compilation }), {
+      reports: [],
+      compiles: 1,
+      candidates: 0,
+    });
+  }
 });
 
 test("discard an order that compiles but removes no root input", () => {
@@ -181,6 +202,42 @@ export function Card({a,b,c,d}) {
       ["result", 4, 3],
     ],
   );
+});
+
+test("batch conversion trials and keep the outcome of each omission independent", () => {
+  const prefix = imports + "declare function encode(s: string): string;\n";
+  const first = `export function First({a,b,c,d}) {
+    const token = encode(a);
+    const item = build(b);
+    const extra = build(c);
+    const result = finish(token,item,d);
+    return <div data-x={result} data-y={extra}/>;
+  }`;
+  const second = `export function Second({a,b,c}) {
+    const item = build(a);
+    const extra = build(c);
+    const result = finish(item,b);
+    const code = encode(a);
+    const label = finish(code);
+    return <div data-x={result} data-y={extra} data-label={label}/>;
+  }`;
+  const source = prefix + first + "\n" + second;
+  const { reports, compiles } = check(file, source);
+  // Original, combined proposal, omit both conversions, omit the first reorder.
+  assert.equal(compiles, 4);
+  assert.deepEqual(
+    reports.map((r) => [r.name, r.conversions.length, r.moves.length]),
+    [
+      ["First", 1, 1],
+      ["Second", 0, 1],
+    ],
+  );
+  let fixed = source;
+  for (const { fix } of reports.toReversed()) {
+    const [start, end] = fix.range;
+    fixed = fixed.slice(0, start) + fix.text + fixed.slice(end);
+  }
+  assert.deepEqual(check(file, fixed).reports, []);
 });
 
 test("a rejected conversion does not mask a valid order in the same component", () => {
