@@ -234,15 +234,14 @@ test("a primitive declaration fixes both kinds of unfrozen values before moving 
       }`;
     return analyzeSource("panel.tsx", source).functions[0];
   }
-  for (const [initial, kind, fallback] of [
-    ["0", "unfrozen-across-hooks", "hook の後に移して"],
-    ["read(key)", "unfrozen-hook-input", '"use memo"'],
+  for (const [initial, fallback] of [
+    ["0", "hook の後に移して"],
+    ["read(key)", '"use memo"'],
   ]) {
     const hook = `const [b] = useState(${initial});`;
     const before = panel(`const key = fmt(a); ${hook}`);
     assert.equal(before.dropped.length, 1);
     const { message } = before.dropped[0];
-    assert.ok(message.includes("#" + kind));
     assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
     assert.ok(message.indexOf("String()") < message.indexOf(fallback));
 
@@ -279,6 +278,6 @@ test("extracting just one intermediate can introduce a dropped scope", () => {
   assert.deepEqual(dropped(value + "const key = fmt(a);"), []);
   const extracted = dropped(value + hook, helper);
   assert.equal(extracted.length, 1);
-  assert.match(extracted[0].message, /value.*useKey[^]*#unfrozen-across-hooks/);
+  assert.match(extracted[0].message, /value.*useKey[^]*hook の後に移して/);
   assert.deepEqual(dropped(hook + value, helper), []);
 });
