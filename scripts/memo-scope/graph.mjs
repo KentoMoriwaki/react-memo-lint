@@ -48,7 +48,8 @@ export function graph(st, hir) {
   for (const { name, from, to, end } of mutationLinks(reviveFunction(hir))) {
     const a = containing(st, from),
       b = containing(st, to);
-    if (a && b && a !== b) mutations.push({ a, b, name, end });
+    if (a && b && a !== b)
+      mutations.push({ a, b, name: a.names.length === 1 ? a.names[0] : name, end });
   }
   const ranges = [];
   const instructions = new Map();
@@ -104,7 +105,7 @@ function components(nodes, deps) {
   return groups;
 }
 
-function order(nodes, mutations, cuts) {
+function order(nodes, mutations) {
   const owner = new Map(nodes.flatMap((s) => s.names.map((n) => [n, s])));
   const reads = new Map(
     nodes.map((s) => [s, new Set([...s.reads].map((n) => owner.get(n)).filter(Boolean))]),
@@ -116,7 +117,7 @@ function order(nodes, mutations, cuts) {
   if (!last.movable) for (const s of nodes) if (s !== last) deps.get(last).add(s);
   const until = new Map();
   for (const { a, b, end } of mutations) {
-    if (!deps.has(a) || cuts.has(a) || b.index < a.index) continue;
+    if (!deps.has(a) || b.index < a.index) continue;
     const use = deps.has(b) ? b : last;
     if (!use.movable) until.set(a, Math.max(end, until.get(a) ?? 0));
     deps.get(a).add(use);
@@ -125,7 +126,7 @@ function order(nodes, mutations, cuts) {
   // Keep an intervening call that only reads the producer. Moving it
   // after the group can lose its guard without removing any inputs.
   for (const { a, b } of mutations) {
-    if (!deps.has(a) || !deps.has(b) || cuts.has(a)) continue;
+    if (!deps.has(a) || !deps.has(b)) continue;
     for (const s of nodes)
       if (
         s.call &&
@@ -157,6 +158,10 @@ function order(nodes, mutations, cuts) {
 }
 
 export function schedule(st, { mutations, ranges }, cuts = new Map()) {
+  // Cutting one destructured binding must not unlink its siblings.
+  const remaining = mutations.filter(
+    ({ a, name }) => !cuts.get(a)?.bindings.some((binding) => binding.name === name),
+  );
   const out = st.slice();
   // Limit movement to overlapping Compiler scopes. Split on fixed statements.
   const intervals = [];
@@ -170,9 +175,46 @@ export function schedule(st, { mutations, ranges }, cuts = new Map()) {
     for (let i = a; i <= b; i++) {
       if (st[i].movable && i < b) continue;
       const nodes = st.slice(start, i + 1);
-      if (nodes.length > 1) out.splice(start, nodes.length, ...order(nodes, mutations, cuts));
+      if (nodes.length > 1) out.splice(start, nodes.length, ...order(nodes, remaining));
       start = i + 1;
     }
   }
   return out;
+}
+
+// A closure can extend a scope back across a value declared later, even
+// when it only reads the value and no mutation effect points to it.
+// Delay the affected run and its callers until the captures are available.
+export function delayClosures(st, { ranges }) {
+  const owner = new Map(st.flatMap((s) => s.names.map((n) => [n, s])));
+  const isClosure = (s) =>
+    s.movable &&
+    (t.isFunctionDeclaration(s.node) ||
+      (s.node.declarations?.length === 1 && t.isFunction(s.node.declarations[0].init)));
+  const lastRead = (s) => Math.max(-1, ...[...s.reads].map((n) => owner.get(n)?.index ?? -1));
+  const order = st.slice(),
+    captures = new Set();
+  for (let i = 0; i < st.length; i++) {
+    if (!isClosure(st[i])) continue;
+    let end = i;
+    while (end < st.length && isClosure(st[end])) end++;
+    while (i < end && lastRead(st[i]) < end) i++;
+    if (i === end) continue;
+    const group = st.slice(i, end);
+    const last = Math.max(...group.map(lastRead));
+    const range = ranges.find(([a, b]) => a <= i && last <= b);
+    if (!range) continue;
+    const between = st.slice(end, last + 1);
+    const moved = new Set(group);
+    if (between.some((s) => !s.movable || [...s.reads].some((n) => moved.has(owner.get(n)))))
+      continue;
+    order.splice(i, last - i + 1, ...between, ...group);
+    for (const s of group)
+      for (const name of s.reads) {
+        const producer = owner.get(name);
+        if (producer && producer.index >= range[0] && !moved.has(producer)) captures.add(name);
+      }
+    i = last;
+  }
+  return { order, captures };
 }

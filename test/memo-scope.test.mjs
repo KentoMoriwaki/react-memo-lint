@@ -150,7 +150,7 @@ test("reject a cheaper group if an intervening render call becomes unconditional
   assert.deepEqual(reports, []);
 });
 
-test("combine a primitive cut and a move in one verified order", () => {
+test("verify the combined proposal and preserve the independent order", () => {
   const source =
     imports +
     `declare function encode(s: string): string;
@@ -165,7 +165,8 @@ export function Card({a,b,c,d}) {
     compiles,
     reports: [report],
   } = check(file, source);
-  assert.equal(compiles, 2);
+  assert.equal(compiles, 3);
+  assert.deepEqual(report.alternatives, check(file, source, orderOnly).reports);
   assert.equal(report.conversions.length, 1);
   assert.deepEqual(report.moves[0].after, ["L7 result", "L6 extra"]);
   assert.deepEqual(
@@ -176,4 +177,87 @@ export function Card({a,b,c,d}) {
       ["result", 4, 3],
     ],
   );
+});
+
+test("a rejected conversion does not mask a valid order in the same component", () => {
+  const source =
+    imports +
+    `declare function encode(input:string): string;
+export function Panel({a,b,c,d,e}){
+  const item=build(a);
+  const extra=build(c);
+  const result=finish(item,b);
+  const count=encode(d).length;
+  const label=finish(count,e);
+  return <div data-x={result} data-y={extra} data-label={label}/>;
+}`;
+  const baseline = check(file, source, orderOnly);
+  const combined = check(file, source);
+  assert.equal(baseline.reports.length, 1);
+  assert.equal(combined.candidates, 2);
+  assert.deepEqual(combined.reports, baseline.reports);
+});
+
+test("direct callback comparisons can shrink even when expanded root sets stay equal", () => {
+  const source =
+    imports +
+    `declare function pair(key:string): {tag:string, payload:object};
+export function Tile({a,b,d,e,f}){
+  const item=build(a);
+  function show(){return finish(tag)}
+  function forward(){return finish(show,d)}
+  const {tag,payload}=pair(b);
+  const result=finish(payload,item,e,f);
+  return <div data-x={result} onClick={forward} onFocus={show}/>;
+}`;
+  const {
+    reports: [report],
+  } = check(file, source);
+  assert.deepEqual(report.changes, []);
+  assert.deepEqual(report.moves[0].after, ["L7 tag, payload", "L5 show", "L6 forward"]);
+  assert.deepEqual(report.conversions, [
+    {
+      line: 7,
+      replacement: "const {tag: tagValue,payload}=pair(b);\nconst tag = String(tagValue);",
+    },
+  ]);
+  assert.deepEqual(report.comparisons, [
+    { line: 5, name: "show", before: 5, after: 1, inputs: ["tag"] },
+    { line: 6, name: "forward", before: 5, after: 2, inputs: ["d", "show"] },
+  ]);
+});
+
+test("destructuring retains property aliases, sibling sites and single evaluation", () => {
+  const source =
+    imports +
+    `declare function parseItem(key:string): {tag:string, amount:number, detail:object};
+export function Item({a,b}){
+  const {tag: label,amount,detail}=parseItem(a);
+  const result=finish(label,amount,b);
+  return <div data-x={result} data-y={detail}/>;
+}`;
+  const {
+    reports: [report],
+  } = check(file, source);
+  assert.equal(
+    report.conversions[0].replacement,
+    "const {tag: labelValue,amount: amountValue,detail}=parseItem(a);\nconst label = String(labelValue);\nconst amount = Number(amountValue);",
+  );
+  assert.deepEqual(report.changes.map((c) => c.name).sort(), ["amount", "detail", "label"]);
+  assert.deepEqual(report.widerComparisons, [{ line: 5, name: "result", before: 2, after: 3 }]);
+  const defaults = source.replace("amount,detail", "amount,detail=label");
+  assert.equal(check(file, defaults).candidates, 0);
+});
+
+test("the capture move cannot cross a hook", () => {
+  const source =
+    imports +
+    `declare function encode(a: string): string;
+export function Tile({a}){
+  function handler(){return finish(label)}
+  const data=useData(a);
+  const label=encode(data);
+  return <div onClick={handler}/>;
+}`;
+  assert.equal(check(file, source).candidates, 0);
 });

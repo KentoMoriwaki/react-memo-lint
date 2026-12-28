@@ -3,11 +3,12 @@ import { traverse, types as t } from "@babel/core";
 import { compileSource } from "../../dist/compile.js";
 import { parse, parseCompiled, inspect, nameOf } from "../../dist/inspect.js";
 import { analyze } from "../../dist/memo-lint/analyze.js";
-import { graph, schedule, statements } from "./graph.mjs";
+import { delayClosures, graph, schedule, statements } from "./graph.mjs";
 
-function observe(file, source) {
+function observe(file, source, trial = false) {
   const result = compileSource(file, source, { sourcemap: true, memoIr: true });
   const error = result.events.find((e) => e.kind === "TransformError");
+  if (error && trial) return [];
   if (error) throw new Error(error.reason);
   const events = new Map(
     result.events.filter((e) => e.kind === "CompileSuccess").map((e) => [e.fnLoc.start.index, e]),
@@ -119,12 +120,7 @@ function rewrite(source, plans) {
       const { start, end } = s.node;
       const cut = cuts.get(s);
       if (cut) {
-        const { id } = s.node.declarations[0];
-        const split = id.start + id.name.length;
-        offsets.push(
-          [text.length, start],
-          [text.length + id.start - start + cut.raw.length, split],
-        );
+        for (const [at, from] of cut.offsets) offsets.push([text.length + at, from]);
         text += cut.replacement;
       } else {
         append(start, end);
@@ -135,23 +131,33 @@ function rewrite(source, plans) {
   append(cursor, source.length);
   function original(pos) {
     const [at, from] = offsets.findLast(([at]) => at <= pos);
-    return pos - at + from;
+    return from === null ? null : pos - at + from;
   }
   return { text, original };
 }
 
 function compare({ before, cuts }, after, original) {
   if (!after || after.lost.length > before.lost.length) return;
-  for (const { raw } of cuts.values()) {
+  const bindings = [...cuts.values()].flatMap((c) => c.bindings);
+  for (const { raw } of bindings) {
     if (!after.rows.some((r) => r.unit === "value" && r.name === raw)) return;
   }
   const key = (r, pos) => r.unit + ":" + pos;
   const next = new Map(conditions(after).map((r) => [key(r, original(r.start)), r]));
-  const changes = [];
+  const changes = [],
+    direct = [],
+    widerComparisons = [];
+  const boundary = new Set(bindings.map((b) => b.name));
   const initializers = new Map(
     before.st.flatMap((s) => (s.node.declarations ?? []).map((d) => [d.id.start, d.init])),
   );
+  // Destructured bindings can appear twice for one guard (the
+  // declaration and the assignment of the cached result).
+  const seen = new Set();
   for (const r of conditions(before)) {
+    const site = key(r, r.start) + ":" + r.guardId;
+    if (seen.has(site)) continue;
+    seen.add(site);
     const n = next.get(key(r, r.start));
     if (!n) {
       // A simple read can move outside the guard. Calls are tracked
@@ -170,6 +176,30 @@ function compare({ before, cuts }, after, original) {
       continue;
     }
     if (!n.roots.isSubsetOf(r.roots)) return;
+    // Keep the root-set veto, even for a narrower inner guard. Record
+    // actual comparisons separately: a primitive can compare equal even
+    // when its producer ran, and a cached callback can keep its identity.
+    if (
+      (r.unit === "function" || r.unit === "value") &&
+      n.comparisonCount < r.comparisonCount &&
+      n.inputs.length === n.comparisonCount &&
+      n.inputs.every((v) => typeof v === "string")
+    ) {
+      direct.push({
+        line: r.line,
+        name: r.name,
+        before: r.comparisonCount,
+        after: n.comparisonCount,
+        inputs: n.inputs,
+      });
+    }
+    if ((r.unit === "function" || r.unit === "value") && n.comparisonCount > r.comparisonCount)
+      widerComparisons.push({
+        line: r.line,
+        name: r.name,
+        before: r.comparisonCount,
+        after: n.comparisonCount,
+      });
     if (r.unit !== "call" && n.roots.size < r.roots.size)
       changes.push({
         line: r.line,
@@ -179,10 +209,15 @@ function compare({ before, cuts }, after, original) {
         removed: [...r.roots.difference(n.roots)],
       });
   }
-  if (changes.length) return changes;
+  // Follow reduced guards that compare an already separated value.
+  for (const name of boundary) {
+    for (const c of direct) if (c.inputs.includes(name)) boundary.add(c.name);
+  }
+  const comparisons = direct.filter((c) => c.inputs.some((n) => boundary.has(n)));
+  if (changes.length || comparisons.length) return { changes, comparisons, widerComparisons };
 }
 
-function suggestion({ before, order, cuts }, changes) {
+function suggestion({ before, order, cuts }, evidence) {
   const moves = [];
   for (let i = 0; i < order.length;) {
     if (order[i] === before.st[i]) {
@@ -203,34 +238,64 @@ function suggestion({ before, order, cuts }, changes) {
     line: s.node.loc.start.line,
     replacement,
   }));
-  return { name: before.name, line: before.fn.node.loc.start.line, moves, conversions, changes };
+  return {
+    name: before.name,
+    line: before.fn.node.loc.start.line,
+    moves,
+    conversions,
+    ...evidence,
+  };
+}
+
+function proposals(file, source, before, orderOnly) {
+  const { st, hir } = before;
+  if (!st.some((s) => s.movable)) return [];
+  const g = graph(st, hir);
+  if (!g.ranges.length) return [];
+  const plans = [];
+  if (!orderOnly) {
+    const { order, captures } = delayClosures(st, g);
+    const captured = primitiveCuts(file, source, before, captures);
+    if (captured.size) plans.push({ before, order, cuts: captured });
+    const cuts = primitiveCuts(
+      file,
+      source,
+      before,
+      new Set(g.mutations.filter(({ a, name }) => a.names.includes(name)).map((m) => m.name)),
+    );
+    if (cuts.size) plans.push({ before, order: schedule(st, g, cuts), cuts });
+  }
+  const order = schedule(st, g);
+  if (order.some((s, i) => s !== st[i])) plans.push({ before, order, cuts: new Map() });
+  return plans;
 }
 
 export function check(file, source, { orderOnly = false } = {}) {
   const observations = observe(file, source);
-  const plans = [];
+  const batches = [];
   for (const before of observations) {
-    const { st, hir } = before;
-    if (!st.some((s) => s.movable)) continue;
-    const g = graph(st, hir);
-    if (!g.ranges.length) continue;
-    const cuts = orderOnly ? new Map() : primitiveCuts(file, source, before, g.mutations);
-    const order = schedule(st, g, cuts);
-    if (cuts.size || order.some((s, i) => s !== st[i])) plans.push({ before, order, cuts });
+    const plans = proposals(file, source, before, orderOnly);
+    for (const [i, plan] of plans.entries()) (batches[i] ??= []).push(plan);
   }
-  const reports = [];
-  if (plans.length) {
+  // Verify each distinct approach independently. Pack unrelated functions
+  // together, so the number of transforms is bounded by the strategies.
+  const accepted = new Map();
+  for (const plans of batches) {
     const { text, original } = rewrite(source, plans);
-    const after = new Map(observe(file, text).map((f) => [original(f.fn.node.start), f]));
+    const after = new Map(observe(file, text, true).map((f) => [original(f.fn.node.start), f]));
     for (const plan of plans) {
-      const changes = compare(plan, after.get(plan.before.fn.node.start), original);
-      if (changes) reports.push(suggestion(plan, changes));
+      const evidence = compare(plan, after.get(plan.before.fn.node.start), original);
+      if (!evidence) continue;
+      const report = suggestion(plan, evidence);
+      const first = accepted.get(plan.before);
+      if (!first) accepted.set(plan.before, report);
+      else (first.alternatives ??= []).push(report);
     }
   }
   return {
     functions: observations.length,
-    candidates: plans.length,
-    compiles: plans.length ? 2 : 1,
-    reports,
+    candidates: batches.flat().length,
+    compiles: 1 + batches.length,
+    reports: [...accepted.values()],
   };
 }
