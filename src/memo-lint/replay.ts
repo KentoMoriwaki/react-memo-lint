@@ -3,7 +3,7 @@ import type { MemoIR, HirFunction, Logger } from "./ir.js";
 
 // Turns the Compiler's memoIr back into the passes the detector reads. Their
 // shape follows logger.debugLogIRs of babel-plugin-react-compiler.
-function reviveFunction(hir: MemoIR["hir"]): HirFunction {
+export function reviveFunction(hir: MemoIR["hir"]): HirFunction {
   const blocks = hir.blocks.map((block) => {
     return [
       block.id,

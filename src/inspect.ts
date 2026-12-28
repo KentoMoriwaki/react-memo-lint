@@ -15,6 +15,7 @@ interface Row {
   guardId: number | null;
   unit: "value" | "function" | "jsx" | "return" | "conditional" | "expression";
   inputs: (string | number)[];
+  comparisonCount: number;
   initialOnly: boolean;
   start: number;
   condition: string | null;
@@ -26,7 +27,7 @@ interface Row {
   generated: string;
 }
 
-class InspectionError extends Error {}
+export class InspectionError extends Error {}
 
 export function parse(filename: string, source: string) {
   return parseSync(source, {
@@ -225,7 +226,17 @@ export function inspect(
   fn: Fn,
   compiled: Fn,
   success: Success,
-  { intrinsicJsx = false, expressions = false } = {},
+  {
+    intrinsicJsx = false,
+    expressions = false,
+    renderCalls,
+    includeCovered = false,
+  }: {
+    intrinsicJsx?: boolean;
+    expressions?: boolean;
+    renderCalls?: Map<number, string[]>;
+    includeCovered?: boolean;
+  } = {},
 ) {
   const { guards, producers } = cacheBlocks(compiled, success);
   const sourceExpressions = new Map<string, NodePath<t.Expression>>();
@@ -349,6 +360,7 @@ export function inspect(
     rows.push({
       guardId: guard?.node.start ?? null,
       inputs: [...new Set(inputs)],
+      comparisonCount: tests?.length ?? 0,
       initialOnly: tests?.length === 0,
       endLine: span.node.loc?.end.line ?? location.start.line,
       unit: input?.isFunction()
@@ -450,9 +462,41 @@ export function inspect(
       CallExpression: (path) => outlined(path, site, next),
     });
   }
+  // When the first operand is a call, Oxc can put its source position
+  // on the surrounding assignment or generated declaration instead.
+  function callStart(path: NodePath<t.CallExpression>) {
+    let expr: NodePath = path;
+    while (!expr.node.loc && expr.parentPath) {
+      const parent: NodePath = expr.parentPath;
+      if (parent.isAssignmentExpression() && expr.key === "right")
+        return parent.node.left.loc?.start;
+      if (parent.isVariableDeclarator() && expr.key === "init")
+        return parent.parentPath.node.loc?.start;
+      if (!(
+        (parent.isLogicalExpression() && expr.key === "left") ||
+        (parent.isConditionalExpression() && expr.key === "test")
+      ))
+        break;
+      expr = parent;
+    }
+    return expr.node.loc?.start;
+  }
   compiled.traverse({
     JSXOpeningElement: (path) => addJSX(path),
-    CallExpression: (path) => outlined(path, path, new Set()),
+    CallExpression(path) {
+      outlined(path, path, new Set());
+      // A primitive wrapper can run on every render while the original
+      // call is still guarded. Keep that evidence separate from bindings.
+      if (!renderCalls || path.getFunctionParent() !== compiled) return;
+      const start = callStart(path);
+      if (!start || !sourceExpressions.has("CallExpression:" + start.index)) return;
+      const guard = path.findParent((p) => guards.has(p));
+      if (guard)
+        renderCalls.set(
+          start.index,
+          guards.get(guard)!.flatMap((t) => dependencies(t)),
+        );
+    },
   });
   // A guard can cache a whole expression even when its JSX descendants
   // were mapped first. Keep independent guards and disjoint source sites.
@@ -499,7 +543,7 @@ export function inspect(
       statement,
     );
   }
-  return rows.filter((row) => !covered.has(row)).sort((a, b) => a.line - b.line);
+  return rows.filter((row) => includeCovered || !covered.has(row)).sort((a, b) => a.line - b.line);
 }
 
 function rootName(name: string) {

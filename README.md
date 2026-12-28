@@ -90,6 +90,8 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 - **Vite の変換時**は、実際に変換したコードのコンパイル失敗や、中間表現から検出した `no-dropped-memoization` などをその場で報告する。開発サーバー（`serve`）では HMR や Vitest の SSR 変換を含め、TypeScript を使った対象漏れの照合は行わない。
 - **Vite のビルド時**（`build`）は、さらに `buildEnd` で環境ごとに対象漏れを一括照合する。先行プラグインの変更を含む入力から tsconfig ごとに TypeScript Program を一度だけ作り、別ファイルから JSX で参照される関数も調べる。対象漏れがあれば `Unselected` としてビルドを止める。
 
+[`react-memo/no-wide-memo-scope`](docs/memo-scope.md) は、コンポーネントや hook の宣言を並べ替えたり、宣言時に `String()` などを使ったりして、キャッシュの条件が実際に減る場合にエラーを出す。警告を含めて第 1〜4 段が 0 件になったら、[第 5 段の提案](docs/memo-lint.md#no-wide-memo-scope)を `npx oxlint --fix` でまとめて適用し、`npx oxlint` で再検査する。
+
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
 ## ルールの設定と移行

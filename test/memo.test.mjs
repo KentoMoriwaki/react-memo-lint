@@ -253,7 +253,13 @@ export function View({a, items}) {
 }
 export function Other(props) { props.x = 0; return <p/>; }
 export function OptOut() { "use no memo"; return <p/>; }
-export function useValue() { return null; }`,
+export function useValue() { return null; }
+export function Card({a,b,c}) {
+  const item = fmt(a);
+  const extra = fmt(c);
+  const result = calc(item,b);
+  return <div data-x={result} data-y={extra} />;
+}`,
     },
     { contracts: { "ui#useItems": { returns: "unstable" } } },
   );
@@ -273,7 +279,7 @@ export function useValue() { return null; }`,
     steps.set(rule, step);
   }
   const documented = [...guide.matchAll(/^\| ([\d.]+) +\| \[((?:no-|require-)[a-z-]+)\]/gm)];
-  assert.equal(steps.size, 11);
+  assert.equal(steps.size, 12);
   assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
 });
 

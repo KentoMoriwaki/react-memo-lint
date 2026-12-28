@@ -12,6 +12,7 @@ const steps = {
   "no-unstable-hook-input": "4.1",
   "no-effect-derived-dependencies": "4.2",
   "no-unstable-jsx-map-props": "4.3",
+  "no-wide-memo-scope": "5",
 };
 
 export type RepairRule = keyof typeof steps;
