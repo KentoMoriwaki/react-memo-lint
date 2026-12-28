@@ -110,6 +110,15 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
+### v0.5.1 から v0.6.0 への更新
+
+`reactMemoLint()` で [`react-memo/no-wide-memo-scope`](docs/memo-scope.md) が既定でエラーになる。メモ化の範囲を狭められる箇所があると、これまで通っていた Oxlint や CI が更新後に失敗することがある。
+
+1. `devDependencies` の URL を [react-memo-lint-0.6.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.6.0/react-memo-lint-0.6.0.tgz) に変更し、ロックファイルを更新する。
+2. `npx oxlint` を実行し、[診断に表示される手順](docs/memo-lint.md)に沿って、警告を含めて第 1〜4 段の報告を 0 件にする。
+3. 第 5 段の `no-wide-memo-scope` は `npx oxlint --fix` でまとめて自動修正できる。他のルールの修正も適用されるため、差分を確認する。
+4. 自動修正後は整形が必要な場合がある。プロジェクトのフォーマッターで変更ファイルを整え、`npx oxlint` で再検査する。第 1〜4 段の報告が増えたら今回の修正を戻す。
+
 ### v0.5.0 から v0.5.1 への更新
 
 Compiler がキャッシュした関数宣言が `analyzeSource` の `computations` から漏れる不具合を修正した。`devDependencies` の URL を [react-memo-lint-0.5.1.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.1/react-memo-lint-0.5.1.tgz) に変更し、ロックファイルを更新する。
