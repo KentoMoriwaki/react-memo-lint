@@ -178,3 +178,58 @@ test("changing the value can free an intervening comparison without moving it", 
     assert.deepEqual(calls, split ? { fmt: 1, calc: 1 } : { fmt: 2, calc: 2 });
   }
 });
+
+test("a primitive declaration fixes both kinds of unfrozen values before moving or extracting", () => {
+  function panel(declarations) {
+    const source = `import { useState } from "react";
+      import { fmt, calc, read } from "./lib";
+      export function Panel({a}) {
+        ${declarations}
+        const result = calc(key, b);
+        return <div>{result}</div>;
+      }`;
+    return analyzeSource("panel.tsx", source).functions[0];
+  }
+  for (const [initial, kind, fallback] of [
+    ["0", "unfrozen-across-hooks", "hook の後に移して"],
+    ["read(key)", "unfrozen-hook-input", '"use memo"'],
+  ]) {
+    const hook = `const [b] = useState(${initial});`;
+    const before = panel(`const key = fmt(a); ${hook}`);
+    assert.equal(before.dropped.length, 1);
+    const { message } = before.dropped[0];
+    assert.ok(message.includes("#" + kind));
+    assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
+    assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+
+    const fixed = panel(`const key = String(fmt(a)); ${hook}`);
+    assert.deepEqual(fixed.dropped, []);
+    assert.deepEqual(fixed.computations.find((r) => r.name === "result").inputs, ["b", "key"]);
+  }
+  const moved = panel("const [b] = useState(0); const key = fmt(a);");
+  assert.deepEqual(moved.dropped, []);
+  for (const name of ["key", "result"]) {
+    assert.deepEqual(moved.computations.find((r) => r.name === name).inputs, ["a", "b"]);
+  }
+});
+
+test("extracting just one intermediate can introduce a dropped scope", () => {
+  function dropped(body, helper = "") {
+    const source = `import { fmt, calc, extra } from "./lib";
+      ${helper}
+      export function Panel({a,b,c}) {
+        ${body}
+        const result = calc(key, b, value);
+        return <div>{result}</div>;
+      }`;
+    return analyzeSource("panel.tsx", source).functions.at(-1).dropped;
+  }
+  const helper = 'function useKey(a) { "use memo"; return fmt(a); }';
+  const value = "const value = extra(c);";
+  const hook = "const key = useKey(a);";
+  assert.deepEqual(dropped(value + "const key = fmt(a);"), []);
+  const extracted = dropped(value + hook, helper);
+  assert.equal(extracted.length, 1);
+  assert.match(extracted[0].message, /value.*useKey[^]*#unfrozen-across-hooks/);
+  assert.deepEqual(dropped(hook + value, helper), []);
+});

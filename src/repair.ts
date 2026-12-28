@@ -1,0 +1,74 @@
+// Keep the same order in docs/memo-lint.md. Removing suppressions can reveal
+// any other rule, and adding a contract can require destructuring at many sites.
+const steps = {
+  "no-lint-suppression": "1.1",
+  "no-manual-memoization": "1.2",
+  "no-compiler-opt-out": "1.3",
+  "require-hook-contract": "1.4",
+  "require-hook-destructuring": "1.5",
+  "no-bailout": "2.1",
+  "require-compilation": "2.2",
+  "no-dropped-memoization": "3",
+  "no-unstable-hook-input": "4.1",
+  "no-effect-derived-dependencies": "4.2",
+  "no-unstable-jsx-map-props": "4.3",
+};
+
+export type RepairRule = keyof typeof steps;
+
+const primitive =
+  "まず値の型を確認し、値と型を保てる場合だけ宣言で string には String()、number には Number()、boolean には Boolean() を付けてください。";
+const declaration =
+  "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
+
+const fixes: Record<string, string> = {
+  "library-hook":
+    "実装を確認し、示されたキーで react-memo.config.json の contracts に契約を追加してください。",
+  "destructure-result": "宣言時に分割代入で必要な要素だけを取り出してください。",
+  "rest-result": "残りの要素も個別に指定してください。",
+  "hook-not-compiled":
+    '通常の関数なら hook 名を避けてください。hook ならまず関数式の型指定を確認し、必要ならモジュール直下で宣言して先頭に "use memo" を書いてください。',
+  "not-selected":
+    "まず関数式の型指定を確認し、必要なら役割に合った名前でモジュール直下に宣言してください。",
+  "incompatible-library": "互換性のない API を置き換えてください。hook で包んでも解決しません。",
+  "ref-passed-to-function": "ref とその操作を専用の hook にまとめてください。",
+  "ref-in-render": "初期化以外の読み書きをイベント処理か effect に移してください。",
+  "unrecognized-ref":
+    "ref なら引数名の末尾に Ref を付け、通常のデータならコピーを変更してください。",
+  "unsupported-syntax": "指摘された構文に対応する書き換えを確認してください。",
+  "used-before-declaration": "直接参照なら宣言を先に置いてください。" + declaration,
+  "memo-extra-dependency": "余分な依存で意図した動作を確認してから手動メモを外してください。",
+  "memo-missing-dependency": "依存を補って最新値を使う挙動を確認してから手動メモを外してください。",
+  "memo-not-preserved": "推論された依存と指定した依存の過不足を確認してください。",
+  "compiler-error": "Compiler の診断箇所で計算と副作用を分け、原因不明なら相談してください。",
+  "frozen-value-mutated": "変更箇所までコピーして新しい値を作ってください。",
+  "ref-across-hooks": "ref と、それを直接使う処理を同じ hook に移してください。",
+  "use-in-expression": "条件を保ったまま use() の結果を変数に取り出してください。",
+  "use-in-loop": "ループの処理を子コンポーネントに分け、そこで use() を呼んでください。",
+  "hoisted-hook-value": "hook 同士の順序を保ってください。" + declaration,
+  "hoisted-declaration": declaration,
+  "unfrozen-across-hooks":
+    primitive +
+    "変換できないか、報告が残る場合は hook 同士の順序を保ち、値の計算を hook の後に移してください。",
+  "unfrozen-hook-input":
+    primitive +
+    '変換できないか、報告が残る場合だけ計算を "use memo" 付きの hook に分け、戻り値を渡してください。',
+  "rest-param-across-hooks":
+    "引数をそのまま受け取り、残りのプロパティを hook の後で取り出してください。",
+  unexplained:
+    "報告範囲の ref・use()、宣言前の参照、hook をまたぐ値を順に確認し、原因が分からなければ相談してください。",
+  "used-as-input":
+    "まず必要な値だけを渡し、参照全体が必要なら処理を子コンポーネントに移してください。",
+  "forwarded-by-hook":
+    "まず必要な値だけを返し、参照全体が必要なら処理を子コンポーネントに移してください。",
+};
+
+export function withRepair(rule: RepairRule, message: string, kind?: string) {
+  const fix = kind && fixes[kind];
+  const guide = "docs/memo-lint.md#" + (kind ?? rule);
+  return [
+    fix ? message + "\n" + fix : message,
+    `[手順 ${steps[rule]}] ${guide}`,
+    "最小番号を 1 件直すたびに全件再検査し、0 件で終了。上位が増えるか、この番号が減らなければ戻し、同じ報告が 2 回残ったら相談してください。",
+  ].join("\n");
+}

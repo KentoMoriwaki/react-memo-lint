@@ -232,6 +232,45 @@ test("a compiled function without its snapshot is an error, not a clean result",
     );
 });
 
+test("Oxlint gives each custom rule its documented repair step and a working anchor", () => {
+  const guide = readFileSync(new URL("../docs/memo-lint.md", import.meta.url), "utf8");
+  const reports = oxlint(
+    {
+      "mixed.tsx": `import {useEffect, useMemo, useState} from "react";
+import {useData} from "library";
+import {useItems} from "ui";
+import {fmt, calc} from "./lib";
+// eslint-disable-next-line react-hooks/exhaustive-deps
+export function View({a, items}) {
+  const list = useMemo(() => items, [items]);
+  const data = useData();
+  const key = fmt(a);
+  const pair = useState(0);
+  const result = calc(key, pair[0]);
+  const value = useItems();
+  useEffect(() => log(value), [value, result]);
+  return list.map(i => <Row key={i} value={{i}} data={data}/>);
+}
+export function Other(props) { props.x = 0; return <p/>; }
+export function OptOut() { "use no memo"; return <p/>; }
+export function useValue() { return null; }`,
+    },
+    { contracts: { "ui#useItems": { returns: "unstable" } } },
+  );
+  const steps = new Map();
+  for (const { rule, message } of reports) {
+    if (!/^(no-|require-)/.test(rule)) continue;
+    const [, step, anchor] = message.match(/\[手順 ([\d.]+)\] docs\/memo-lint\.md#([a-z-]+)/) ?? [];
+    assert.ok(step, message);
+    assert.match(message, /全件再検査.*0 件.*上位.*戻し.*2 回.*相談/);
+    assert.ok(guide.includes(`id="${anchor}"`) || guide.includes(`## ${anchor}\n`), anchor);
+    steps.set(rule, step);
+  }
+  const documented = [...guide.matchAll(/^\| ([\d.]+) +\| \[((?:no-|require-)[a-z-]+)\]/gm)];
+  assert.equal(steps.size, 11);
+  assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
+});
+
 test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
   const reports = oxlint(sources, { contracts });

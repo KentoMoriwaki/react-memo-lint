@@ -1,4 +1,5 @@
 import type { SourceCode, Scope, CreateRule, ESTree } from "@oxlint/plugins";
+import { withRepair } from "./repair.js";
 import type { Node, MaybeNode } from "./ast.js";
 import {
   hookName,
@@ -66,11 +67,18 @@ export const noManualMemoization: CreateRule = {
     type: "problem",
     schema: [],
     messages: {
-      violation: "React の `{{name}}` を外し、メモ化は React Compiler に任せてください。",
-      lifetime:
+      violation: withRepair(
+        "no-manual-memoization",
+        "React の `{{name}}` を外し、メモ化は React Compiler に任せてください。",
+      ),
+      lifetime: withRepair(
+        "no-manual-memoization",
         "`useMemo` のキャッシュが破棄されると、`{{factory}}` で作った値も作り直されます。マウント中保持する値は `useState` の初期化関数で作ってください。",
-      comparator:
+      ),
+      comparator: withRepair(
+        "no-manual-memoization",
         "`React.memo` に独自の比較関数があります。再描画の条件が変わる可能性があるため、どの props をどう比較しているか確認してから `memo` を外してください。",
+      ),
     },
   },
   create(context) {
