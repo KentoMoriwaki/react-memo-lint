@@ -225,7 +225,17 @@ export function inspect(
   fn: Fn,
   compiled: Fn,
   success: Success,
-  { intrinsicJsx = false, expressions = false } = {},
+  {
+    intrinsicJsx = false,
+    expressions = false,
+    renderCalls,
+    includeCovered = false,
+  }: {
+    intrinsicJsx?: boolean;
+    expressions?: boolean;
+    renderCalls?: Map<number, string[]>;
+    includeCovered?: boolean;
+  } = {},
 ) {
   const { guards, producers } = cacheBlocks(compiled, success);
   const sourceExpressions = new Map<string, NodePath<t.Expression>>();
@@ -381,7 +391,20 @@ export function inspect(
     binding?: Binding,
   ) {
     const from = value?.isIdentifier() ? value.scope.getBinding(value.node.name) : binding;
-    const producer = from && producers.get(from);
+    let producer = from && producers.get(from);
+    // An outer cache can export a value already cached inside it:
+    // if (...) { if (...) { t = makeHandler(...) } ...; handler = t; ... }
+    // Follow only generated temporaries produced inside this guard.
+    while (producer?.statement.isExpressionStatement()) {
+      const assignment = producer.statement.get("expression");
+      if (!assignment.isAssignmentExpression({ operator: "=" })) break;
+      const rhs = assignment.get("right");
+      if (!rhs.isIdentifier()) break;
+      const temp = rhs.scope.getBinding(rhs.node.name);
+      const inner = temp && producers.get(temp);
+      if (!inner || originalName(temp) || !producer.guard.isAncestor(inner.guard)) break;
+      producer = inner;
+    }
     if (producer && (!value || !originalName(from)))
       add(name, loc, source, producer.statement, value && statement);
     else if (value) add(name, loc, source, statement);
@@ -439,7 +462,23 @@ export function inspect(
   }
   compiled.traverse({
     JSXOpeningElement: (path) => addJSX(path),
-    CallExpression: (path) => outlined(path, path, new Set()),
+    CallExpression(path) {
+      outlined(path, path, new Set());
+      // A primitive wrapper can run on every render while the original
+      // call is still guarded. Keep that evidence separate from bindings.
+      if (!renderCalls || path.getFunctionParent() !== compiled) return;
+      const assignment = path.parentPath;
+      const start =
+        path.node.loc?.start ??
+        (assignment.isAssignmentExpression() ? assignment.node.left.loc?.start : undefined);
+      if (!start || !sourceExpressions.has("CallExpression:" + start.index)) return;
+      const guard = path.findParent((p) => guards.has(p));
+      if (guard)
+        renderCalls.set(
+          start.index,
+          guards.get(guard)!.flatMap((t) => dependencies(t)),
+        );
+    },
   });
   // A guard can cache a whole expression even when its JSX descendants
   // were mapped first. Keep independent guards and disjoint source sites.
@@ -486,7 +525,7 @@ export function inspect(
       statement,
     );
   }
-  return rows.filter((row) => !covered.has(row)).sort((a, b) => a.line - b.line);
+  return rows.filter((row) => includeCovered || !covered.has(row)).sort((a, b) => a.line - b.line);
 }
 
 function rootName(name: string) {

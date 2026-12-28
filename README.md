@@ -26,6 +26,8 @@ if (result.status === "ok") {
 
 `functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
 
+コンポーネント内の宣言順や primitive の書き方で条件が減る場所を調べるには、リポジトリ内の[メモ化の範囲を調べる試作](docs/memo-scope.md)を使える。
+
 ## 導入
 
 [Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。

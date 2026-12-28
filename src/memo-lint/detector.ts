@@ -430,7 +430,7 @@ function flowContext(fn: HirFunction, instrs: Instruction[], names: Names) {
 }
 
 /** 書き換えられうるとされた place から、逆向きにたどって最初に届く、宣言された変数 */
-function rootsOf(place: Place, transitive: boolean, flow: Flow) {
+function rootsOf(place: Place, transitive: boolean, flow: Flow, throughLocals = false) {
   const roots = new Map<number, Local>();
   const seen = new Set<string>();
   const via = new Map<number, string[]>(); // 根 → 通ってきた関数の名前
@@ -448,10 +448,11 @@ function rootsOf(place: Place, transitive: boolean, flow: Flow) {
         roots.set(id, local);
         via.set(id, path);
       }
-      if (!local.isFunction) continue;
-      // 関数は、呼ばれると、つかんだ値を書き換えうる。つかんだ値もたどる
-      tt = true;
-      next = [...path, local.name];
+      if (local.isFunction) {
+        // 関数は、呼ばれると、つかんだ値を書き換えうる。つかんだ値もたどる
+        tt = true;
+        next = [...path, local.name];
+      } else if (!throughLocals) continue;
     }
     for (const e of flow.back.get(id) ?? [])
       if (!e.capture || tt) queue.push({ id: e.from, transitive: tt || e.capture, path: next });
@@ -461,6 +462,28 @@ function rootsOf(place: Place, transitive: boolean, flow: Flow) {
     ...r,
     via: via.get(id) ?? [],
   }));
+}
+
+/** Declaration and possible mutation sites in the same HIR snapshot. */
+export function mutationLinks(fn: HirFunction) {
+  const instructions = allInstructions(fn);
+  const flow = flowContext(fn, instructions, calleeNames(instructions));
+  const links = [];
+  for (const instruction of instructions) {
+    for (const effect of instruction.effects ?? []) {
+      if (!MUTATE_EFFECTS.has(effect.kind) || !effect.value) continue;
+      for (const root of rootsOf(effect.value, effect.kind.includes("Transitive"), flow, true)) {
+        if (root.loc && instruction.loc && root.id !== instruction.id)
+          links.push({
+            name: root.name,
+            from: root.loc,
+            to: instruction.loc.start,
+            end: instruction.id,
+          });
+      }
+    }
+  }
+  return links;
 }
 
 /** hook の引数が、from 以降（before より前）に作った値に依存しているか */
