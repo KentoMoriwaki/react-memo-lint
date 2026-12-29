@@ -6,8 +6,9 @@ import { compileSource } from "../dist/compile.js";
 
 // Run only the fixed examples below. Keep one cache across calls and return
 // JSX props so we can observe callback identity independently of React.
-function example(params, body) {
-  const source = `import { fmt, calc, close } from "./lib";
+function example(params, body, format = (a) => (a == null ? a : a.trim())) {
+  const source = `import { useMemo } from "react";
+    import { fmt, calc, close } from "./lib";
     export function Panel({${params}}) {
       ${body}
     }`;
@@ -33,7 +34,7 @@ function example(params, body) {
     (_, props) => props,
     (a) => {
       calls.fmt++;
-      return a == null ? a : a.trim();
+      return format(a);
     },
     (key) => {
       calls.calc++;
@@ -147,6 +148,7 @@ test("an 18-input outer guard can forward a callback from a 4-input inner guard"
     ["fmt(a)", "key", "key", false],
     ["fmt(a)", "key", "String(key)", false],
     ["String(fmt(a))", "key", "key", true],
+    ["useMemo(() => fmt(a), [a])", "key", "key", true],
     ["`${fmt(a)}`", "key", "key", true],
     ["fmt(a)", "String(key)", "key", true],
   ]) {
@@ -280,4 +282,40 @@ test("extracting just one intermediate can introduce a dropped scope", () => {
   assert.equal(extracted.length, 1);
   assert.match(extracted[0].message, /value.*useKey[^]*hook の後に移して/);
   assert.deepEqual(dropped(hook + value, helper), []);
+});
+
+test("type-preserving conversions and useMemo cache both sides of the same boundary", () => {
+  for (const [kind, format] of [
+    ["String", (a) => a.trim()],
+    ["Number", (a) => Number(a)],
+    ["Boolean", (a) => a.trim() === "1"],
+  ]) {
+    const traces = [];
+    for (const expr of [`${kind}(fmt(a))`, "useMemo(() => fmt(a), [a])"]) {
+      const { render, calls, row } = example(
+        "a,b",
+        `
+        const key = ${expr};
+        const x = calc(key, b);
+        return <div x={x} />;
+      `,
+        format,
+      );
+      assert.deepEqual(row("x").deps, ["b", "key"]);
+      const trace = [];
+      for (const [a, b] of [
+        ["1", 1],
+        ["1", 2],
+        ["1", 2],
+        [" 1", 2],
+        ["2", 2],
+      ]) {
+        assert.equal(render({ a, b }).x, format(a));
+        trace.push({ ...calls });
+      }
+      assert.deepEqual(calls, { fmt: 3, calc: 3 });
+      traces.push(trace);
+    }
+    assert.deepEqual(traces[0], traces[1], kind);
+  }
 });

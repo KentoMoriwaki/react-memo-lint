@@ -77,7 +77,8 @@ export interface Finding {
   message: string;
   facts?: Record<string, unknown> & {
     value?: { name: string | null };
-    unit?: { values: string[] };
+    unit?: { values: string[]; hooks: { name: string | null; line: number | null }[] };
+    usedBy?: { name: string | null; usedBeforeDeclaration: boolean } | null;
   };
 }
 

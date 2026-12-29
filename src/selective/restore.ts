@@ -1,3 +1,4 @@
+import type { NodePath } from "@babel/traverse";
 import { hookName } from "../ast.js";
 import { types as t } from "@babel/core";
 import { candidates, conditions, rewrite, type Observed } from "../memo-scope/check.js";
@@ -65,20 +66,20 @@ function hiddenHooks({ fn, st }: Observed) {
 
 // Only wrap unconditional, single const initializers. A dependency array
 // reads every entry eagerly, even for a callback that runs much later.
-function wrap(source: string, { fn, st }: Observed, target: Statement) {
-  if (
-    !target.movable ||
-    target.declarations.length !== 1 ||
-    st
-      .slice(0, target.index)
-      .some(
-        (s) =>
-          !t.isVariableDeclaration(s.node) &&
-          !t.isExpressionStatement(s.node) &&
-          !t.isFunctionDeclaration(s.node),
-      )
-  )
-    return;
+function wrap(source: string, { fn }: Observed, target: Statement) {
+  if (!target.movable || target.declarations.length !== 1) return;
+  // A completed loop before the declaration is harmless. Only a return
+  // from this function can bypass an otherwise top-level hook.
+  let earlyReturn = false;
+  fn.traverse({
+    Function(p) {
+      p.skip();
+    },
+    ReturnStatement(p) {
+      if (p.node.start! < target.start) earlyReturn = true;
+    },
+  });
+  if (earlyReturn) return;
   const { init, id } = target.declarations[0];
   if (
     !init ||
@@ -127,6 +128,7 @@ function* moves(source: string, before: Observed, target: Statement, unsafe: Set
       const s = st[i];
       if (
         !s.hook ||
+        s.writes ||
         !t.isVariableDeclaration(s.node) ||
         s.node.kind !== "const" ||
         [...s.reads].some((n) => moved.has(n))
@@ -151,37 +153,152 @@ function* moves(source: string, before: Observed, target: Statement, unsafe: Set
   }
 }
 
-export function observe(file: string, source: string, compilation: Compilation, start: number) {
+export function observe(
+  file: string,
+  source: string,
+  compilation: Compilation,
+  start: number,
+  ast: t.File,
+) {
   return candidates(file, source, compilation, {
     findings: [],
     include: (i) => i === start,
-    selective: true,
+    observedSource: ast,
   })[0]?.observe();
 }
 
 // Track the same top-level bindings even if the generated guard IDs,
 // statement order, source offsets or value/function classification change.
-export function guards(observation: Observed) {
+export function guards(observation: Observed, includeReturn = false) {
   const bindings = new Map(
     observation.st.flatMap((s) =>
       Object.values(t.getOuterBindingIdentifiers(s.node)).map((id) => [id.start, id.name] as const),
     ),
   );
+  const sites = conditions(observation, true);
+  const returns = sites.filter((r) => r.unit === "return");
   return new Map(
-    conditions(observation, true).flatMap((r) =>
-      r.unit !== "call" && bindings.get(r.start) === r.name ? [[r.name, r] as const] : [],
+    sites.flatMap((r) =>
+      (r.unit !== "call" && bindings.get(r.start) === r.name) ||
+      (includeReturn && r.unit === "return" && returns.length === 1)
+        ? [[r.name, r] as const]
+        : [],
     ),
   );
 }
 
+// Only extract a hook evaluated first and unconditionally. For example,
+// f(useData()) is allowed for an imported f, but obj.f(useData()) can
+// evaluate a getter first, and a && useData() can skip the call.
+function firstHook(expr: NodePath): NodePath<t.CallExpression> | undefined {
+  if (expr.isOptionalCallExpression()) return firstHook(expr.get("callee") as NodePath);
+  if (expr.isCallExpression()) {
+    const c = expr.node.callee;
+    if (t.isIdentifier(c) && hookName(c.name) && c.name !== "use") return expr;
+    if (
+      t.isIdentifier(c) &&
+      expr.scope.getBinding(c.name)?.kind === "module" &&
+      expr.node.arguments.length
+    )
+      return firstHook(expr.get("arguments")[0]);
+    if (!t.isMemberExpression(c)) return;
+    return firstHook(expr.get("callee"));
+  }
+  if (expr.isMemberExpression() || expr.isOptionalMemberExpression())
+    return firstHook(expr.get("object") as NodePath);
+  if (expr.isLogicalExpression()) return firstHook(expr.get("left"));
+  if (expr.isConditionalExpression()) return firstHook(expr.get("test"));
+  if (expr.isUnaryExpression({ operator: "!" }) || expr.isSpreadElement())
+    return firstHook(expr.get("argument") as NodePath);
+  if (expr.isArrayExpression() && expr.node.elements[0])
+    return firstHook(expr.get("elements")[0] as NodePath);
+}
+
+function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
+  const body = fn.get("body");
+  if (!body.isBlockStatement() || !finding.loc) return;
+  for (const path of body.get("body")) {
+    const statement = st[path.key as number];
+    const { line, column } = finding.loc;
+    const { start: from, end: to } = statement.loc;
+    if (
+      !statement.hook ||
+      line < from.line ||
+      line > to.line ||
+      (line === from.line && column < from.column) ||
+      (line === to.line && column >= to.column)
+    )
+      continue;
+    const [decl] = statement.declarations;
+    const name = path.isReturnStatement()
+      ? "return"
+      : t.isIdentifier(decl?.id)
+        ? decl.id.name
+        : undefined;
+    if (!name || (finding.facts?.value?.name && finding.facts.value.name !== name)) continue;
+    if (path.isReturnStatement()) {
+      let other = false;
+      fn.traverse({
+        Function(p) {
+          p.skip();
+        },
+        ReturnStatement(p) {
+          if (p.node !== path.node) other = true;
+        },
+      });
+      if (other) continue;
+    }
+    const expr = path.isReturnStatement()
+      ? path.get("argument")
+      : path.isVariableDeclaration({ kind: "const" }) && statement.declarations.length === 1
+        ? path.get("declarations")[0].get("init")
+        : undefined;
+    if (!expr?.node) continue;
+    const hook = firstHook(expr as NodePath);
+    if (!hook || hook.node === expr.node || !t.isIdentifier(hook.node.callee)) continue;
+    const callee = hook.node.callee.name;
+    if (
+      !finding.facts?.value?.name &&
+      !finding.facts?.unit?.hooks.some(
+        (h) => h.name === callee && h.line === hook.node.loc!.start.line,
+      )
+    )
+      continue;
+    const base = callee.slice(3);
+    const local = base[0].toLowerCase() + base.slice(1) + "Result";
+    if (!t.isValidIdentifier(local) || fn.scope.hasBinding(local) || fn.scope.hasGlobal(local))
+      continue;
+    const start = statement.start;
+    const indent = source.slice(source.lastIndexOf("\n", start - 1), start).match(/[ \t]*$/)![0];
+    const call = source.slice(hook.node.start!, hook.node.end!);
+    const text =
+      "const " + local + " = " + call + ";" + (source.includes("\r\n") ? "\r\n" : "\n") + indent;
+    return {
+      name,
+      options: [
+        {
+          edits: [
+            { start, end: start, text },
+            { start: hook.node.start!, end: hook.node.end!, text: local },
+          ],
+          label:
+            " の式から " + callee + " の呼び出しだけを " + local + " として取り出してください。",
+        },
+      ],
+    };
+  }
+}
+
 export function proposals(source: string, before: Observed, finding: Finding) {
-  const name = finding.facts?.value?.name;
+  const closure = finding.kind === "hoisted-hook-value" && finding.facts?.usedBy;
+  if (closure && closure.usedBeforeDeclaration) return;
+  const name = closure ? closure.name : finding.facts?.value?.name;
   const target = before.st.find((s) => name && s.names.includes(name));
-  if (!target || !name || !target.movable) return;
+  if (!target || !name || !target.movable) return splitHook(source, before, finding);
   const unsafe = hiddenHooks(before);
   if (unsafe.has(target)) return;
   const options = [...moves(source, before, target, unsafe)];
-  const memo = wrap(source, before, target);
+  const memo = !closure && wrap(source, before, target);
   if (memo) options.push(memo);
   return { name, options };
 }

@@ -1,9 +1,40 @@
 import { traverse, types as t } from "@babel/core";
 import type { Binding, NodePath } from "@babel/traverse";
 import type { Position } from "../compile.js";
-import { api, type Edit } from "./edits.js";
+import { api, reactImport, type Edit } from "./edits.js";
 
 type Call = NodePath<t.CallExpression>;
+
+// Effect aliases must keep the same protections as the original import.
+// Only follow const bindings, never evaluate an arbitrary callee.
+function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
+  if (seen.has(path.node)) return;
+  seen.add(path.node);
+  if (path.isTSAsExpression() || path.isTSSatisfiesExpression() || path.isTSNonNullExpression())
+    return effectName(path.get("expression") as NodePath, seen);
+  if (path.isMemberExpression() && effectName(path.get("object") as NodePath, seen) === "*") {
+    const p = path.node.property;
+    if (!path.node.computed && t.isIdentifier(p)) return p.name;
+    if (t.isStringLiteral(p)) return p.value;
+  }
+  if (!path.isIdentifier()) return;
+  const binding = path.scope.getBinding(path.node.name);
+  if (!binding) return path.node.name;
+  const decl = binding.path;
+  if (!decl.isVariableDeclarator() || binding.kind !== "const") return reactImport(decl);
+  const init = decl.get("init");
+  if (!init.node) return;
+  const name = effectName(init as NodePath, seen);
+  if (t.isIdentifier(decl.node.id)) return name;
+  if (name === "*" && t.isObjectPattern(decl.node.id)) {
+    for (const prop of decl.node.id.properties) {
+      if (t.isObjectProperty(prop) && t.isIdentifier(prop.value, { name: path.node.name })) {
+        if (!prop.computed && t.isIdentifier(prop.key)) return prop.key.name;
+        if (t.isStringLiteral(prop.key)) return prop.key.value;
+      }
+    }
+  }
+}
 
 // A memo can be the stable hook result required by no-effect-derived-dependencies.
 // Keep it through const aliases and projections too. A generated JS comparison
@@ -23,7 +54,8 @@ function effectInputs(ast: t.File) {
   }
   traverse(ast, {
     CallExpression(p) {
-      const name = api(p) ?? (t.isIdentifier(p.node.callee) ? p.node.callee.name : "");
+      if (p.node.arguments.length < 2) return;
+      const name = effectName(p.get("callee") as NodePath) ?? "";
       if (!/^use(Effect|LayoutEffect|InsertionEffect|ImperativeHandle)$/.test(name)) return;
       let deps: NodePath | undefined = p.get("arguments")[name === "useImperativeHandle" ? 2 : 1];
       while (

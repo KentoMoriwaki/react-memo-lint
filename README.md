@@ -2,7 +2,7 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。既定では手動メモを禁止する。[必要な手動メモだけを残す設定](docs/selective-memo.md)も試せる。
+React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。既定では手動メモを禁止する。[必要な手動メモだけを残す設定](docs/selective-memo.md)も選べる。
 
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
@@ -52,7 +52,7 @@ if (result.status === "ok") {
 | 項目                | 内容                                                                                        |
 | ------------------- | ------------------------------------------------------------------------------------------- |
 | `directories`       | コンパイルと検査の対象（必須）                                                              |
-| `manualMemoization` | `"forbid"`（既定）または [`"selective"`（試作）](docs/selective-memo.md)                    |
+| `manualMemoization` | `"forbid"`（既定）または [`"selective"`](docs/selective-memo.md)                            |
 | `tsconfig`          | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                         |
 | `aliases`           | import の別名                                                                               |
 | `contracts`         | ライブラリや自作 hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
@@ -97,7 +97,7 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 ## ルールの設定と移行
 
-`react-memo.config.json` に `"manualMemoization": "selective"` を指定すると、消失時に宣言の移動と `useMemo` / `useCallback` を比較し、生成 JS が変わらない手動メモを外す。`npx oxlint --fix` で検証できた修正を適用する。条件が広いだけなら報告しない。[判定と制限](docs/selective-memo.md)を参照。
+`react-memo.config.json` に `"manualMemoization": "selective"` を指定すると、消失時に宣言の移動、hook と計算の分離、`useMemo` / `useCallback` の候補を比較し、生成 JS が変わらない手動メモを外す。`npx oxlint --fix` で検証できた修正を適用する。条件が広いだけなら報告しない。[判定と制限](docs/selective-memo.md)を参照。
 
 既定の設定では独自ルールは警告も含めて[第 1 段から順に](docs/memo-lint.md)直す。同じ段の報告はまとめて直してよい。修正後に再検査し、上の段の報告が増えたら戻す。0 件で終了し、同じ報告が 2 回直しても残ったら相談する。
 

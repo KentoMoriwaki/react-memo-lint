@@ -15,9 +15,13 @@ export function analyze(
   text: string,
   result: Compilation,
   project: Project | undefined,
-  { vite = false, droppedOnly = false, trial = false } = {},
+  {
+    vite = false,
+    droppedOnly = false,
+    trial,
+  }: { vite?: boolean; droppedOnly?: boolean; trial?: babel.types.File } = {},
 ) {
-  let ast: babel.types.File | undefined;
+  let ast = trial;
   const astFor = () => (ast ??= parse(filename, text));
   const lint = createMemoLint({
     babel,

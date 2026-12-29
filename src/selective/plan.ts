@@ -15,9 +15,9 @@ function state(
   initial?: Finding[],
 ) {
   const compilation = result ?? compileSource(file, source, { memoIr: true, sourcemap: true });
-  const findings = initial ?? analyze(file, source, compilation, project, { trial: true });
-  const drops = findings.filter((f) => f.rule === "no-dropped-memoization");
   const ast = parse(file, source);
+  const findings = initial ?? analyze(file, source, compilation, project, { trial: ast });
+  const drops = findings.filter((f) => f.rule === "no-dropped-memoization");
   const comments = JSON.stringify(ast.comments?.map((c) => [c.type, c.value]));
   const diagnostics = lintSource(file, source);
   const issues = [
@@ -31,6 +31,9 @@ type State = ReturnType<typeof state>;
 function trial(current: State, edits: Edit[], removing: boolean) {
   const { file, source, compilation, project } = current;
   const text = apply(source, edits);
+  // Most rejected removals already differ in JS. Avoid materializing
+  // the module's full IR and source map until the cheap comparison passes.
+  if (removing && compileSource(file, text).code !== compilation.code) return;
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   if (
     !result.code ||
@@ -66,7 +69,9 @@ function trial(current: State, edits: Edit[], removing: boolean) {
   return next;
 }
 
-function restore(current: State) {
+type Guidance = Map<Finding, string>;
+
+function restore(current: State, tips?: Guidance) {
   const { file, source, compilation } = current;
   const observations = new Map<number, ReturnType<typeof observe>>();
   for (const finding of current.drops) {
@@ -74,8 +79,12 @@ function restore(current: State) {
     if (
       !loc ||
       !finding.loc ||
-      !finding.facts?.value?.name ||
-      !finding.kind?.startsWith("unfrozen-")
+      !finding.kind ||
+      !(
+        finding.kind.startsWith("unfrozen-") ||
+        finding.kind === "unexplained" ||
+        finding.kind === "hoisted-hook-value"
+      )
     )
       continue;
     const index = compilation.events.findIndex(
@@ -84,23 +93,33 @@ function restore(current: State) {
     const event = compilation.events[index];
     if (event?.kind !== "CompileSuccess") continue;
     if (!observations.has(index))
-      observations.set(index, observe(file, source, compilation, event.fnLoc.start.index));
+      observations.set(
+        index,
+        observe(file, source, compilation, event.fnLoc.start.index, current.ast),
+      );
     const before = observations.get(index);
     if (!before) continue;
     // Do not freeze an impure input such as Date.now() even if the
     // original and changed programs both have the same purity warning.
-    if (
-      current.diagnostics.some(
-        (d) =>
-          d.category === "Purity" &&
-          (!d.loc ||
-            (d.loc.start.index >= event.fnLoc.start.index &&
-              d.loc.start.index < before.fn.node.end!)),
-      )
-    )
+    const purity = current.diagnostics.find(
+      (d) =>
+        d.category === "Purity" &&
+        (!d.loc ||
+          (d.loc.start.index >= event.fnLoc.start.index &&
+            d.loc.start.index < before.fn.node.end!)),
+    );
+    if (purity) {
+      const line = purity.loc ? "L" + purity.loc.start.line + " の " : "";
+      tips?.set(
+        finding,
+        "先に " +
+          line +
+          "purity を直してください。時刻などはイベント時に取得して state や props で渡し、再検査してください。空の依存配列で固定しないでください。",
+      );
       continue;
+    }
     const choices = proposals(source, before, finding);
-    if (!choices) continue;
+    if (!choices?.options.length) continue;
     const { name, options } = choices;
     const old = guards(before);
     const verified: { next: State; rows: typeof old; option: (typeof options)[number] }[] = [];
@@ -112,9 +131,10 @@ function restore(current: State) {
         next.source,
         next.compilation,
         next.compilation.events[index].fnLoc!.start.index,
+        next.ast,
       );
       if (!after) continue;
-      const rows = guards(after);
+      const rows = guards(after, name === "return");
       if (!rows.has(name) || !preserves(old, rows)) continue;
       if (next.drops.some((d) => d.function === finding.function && d.facts?.value?.name === name))
         continue;
@@ -125,7 +145,15 @@ function restore(current: State) {
     const best = verified.find((a) =>
       verified.every((b) => a === b || noWider(a.rows, b.rows, name)),
     );
-    if (!best) continue;
+    if (!best) {
+      tips?.set(
+        finding,
+        verified.length
+          ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
+          : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
+      );
+      continue;
+    }
     const deps = best.rows.get(name)!.deps.join(", ");
     return {
       next: best.next,
@@ -163,6 +191,7 @@ export function plan(
   project: Project,
   compilation?: Compilation,
   findings?: Finding[],
+  tips?: Guidance,
 ): Plan | undefined {
   try {
     let current = state(file, source, project, compilation, findings);
@@ -170,7 +199,9 @@ export function plan(
     const removed = new Map<string, number>();
     let first: Pick<Plan, "kind" | "loc"> | undefined;
     for (;;) {
-      const addition = current.drops.length ? restore(current) : undefined;
+      const addition = current.drops.length
+        ? restore(current, first ? undefined : tips)
+        : undefined;
       if (addition) {
         first ??= { kind: "restore", loc: addition.loc };
         repairs.push(addition.message);

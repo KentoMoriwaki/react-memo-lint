@@ -42,8 +42,8 @@ export function candidates(
   {
     findings,
     include,
-    selective,
-  }: { findings?: Finding[]; include?: (start: number) => boolean; selective?: boolean } = {},
+    observedSource,
+  }: { findings?: Finding[]; include?: (start: number) => boolean; observedSource?: t.File } = {},
 ) {
   if (result.events.some((e) => e.kind === "TransformError")) return [];
   const events = new Map(
@@ -68,7 +68,7 @@ export function candidates(
   }
   let compiled: Map<number, Fn> | undefined;
   const functions: (Candidate & { observe(): Observed | undefined })[] = [];
-  traverse(parse(file, source), {
+  traverse(observedSource ?? parse(file, source), {
     Function(fn) {
       fn.skip();
       if (include && !include(fn.node.start!)) return;
@@ -79,7 +79,7 @@ export function candidates(
       if (dropped.some((d) => d.functionLoc?.line === line && d.functionLoc.column === column))
         return;
       const st = statements(fn);
-      if (!selective && !st.some((s) => s.movable)) return;
+      if (!observedSource && !st.some((s) => s.movable)) return;
       const candidate = { fn, name: id.name, st, hir: event.memoIr.hir };
       functions.push({
         ...candidate,

@@ -65,6 +65,12 @@ const fixes: Record<string, string> = {
 };
 
 const selectiveFixes: Record<string, string> = {
+  "hoisted-hook-value":
+    "hook の順序を保ち、宣言後に使う関数は宣言の後へ移してください。先の hook に渡す関数なら、後の hook への参照を外し、結果やエラーを呼び出し側で処理してください。",
+  "ref-across-hooks":
+    "ref の作成と ref を操作するイベント処理を専用の hook に集め、呼び出し側には必要なハンドラだけを返してください。ref.current は依存に入れません。",
+  unexplained:
+    "報告範囲の hook は単独で呼び出し、既定値の選択や加工はその後に分けてください。引数の rest は必要な項目だけに絞り、まだ残る場合は計算と表示を子コンポーネントに分けてください。",
   "memo-extra-dependency": "余分な依存を除き、意図した挙動を確認してください。",
   "memo-missing-dependency": "依存を補い、最新値を使う挙動を確認してください。",
   "unfrozen-across-hooks":

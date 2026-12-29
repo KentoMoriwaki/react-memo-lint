@@ -66,8 +66,11 @@ test("rank an actual split guard ahead of a move and check the primitive alterna
     assert.match(edit.message, /useMemo.*\[a\]/);
     assert.deepEqual(deps(edit.source, "key"), ["a"]);
     assert.deepEqual(deps(edit.source, "result"), ["b", "key"]);
-    const primitive = panel("const key = String(make(a));", initial);
-    assert.deepEqual(deps(primitive, "result"), deps(edit.source, "result"));
+    for (const conversion of ["String", "Number", "Boolean"]) {
+      const primitive = panel(`const key = ${conversion}(make(a));`, initial);
+      assert.deepEqual(analysis(primitive).dropped, []);
+      assert.deepEqual(deps(primitive, "result"), deps(edit.source, "result"));
+    }
     assert.equal(proposal(edit.source), undefined);
   }
 });
@@ -247,7 +250,8 @@ test("a dropped scope without a verified fix still fails lint", () => {
   const reports = oxlint({ [file]: source }, config);
   const dropped = reports.find((d) => d.rule === "no-dropped-memoization");
   assert.equal(dropped.severity, "error");
-  assert.match(dropped.message, /子コンポーネント/);
+  assert.match(dropped.message, /先に L4 の purity/);
+  assert.match(dropped.message, /selective-memo.md/);
   assert.doesNotMatch(dropped.message, /String\(\)|生成コードの比較条件/);
 });
 
@@ -277,5 +281,65 @@ test("Vite still rejects the drop and emits exactly the verified Compiler output
     const { source: fixed } = proposal(source);
     const result = await transform(fixed);
     assert.equal(result.code, compileSource(path, fixed).code);
+  });
+});
+
+test("a completed loop permits a hook, a return from the enclosing function does not", () => {
+  const loop = "const cells=[]; for (const item of a) cells.push(item); const key=make(cells);";
+  const fixed = proposal(panel(loop));
+  assert.match(fixed.source, /useMemo\(.*make\(cells\).*\[cells\]/);
+  assert.equal(proposal(fixed.source), undefined);
+  assert.equal(
+    proposal(panel(loop.replace("cells.push(item)", "if(item) return null"), "read(key)")),
+    undefined,
+  );
+});
+
+test("split an unconditional hook from a fallback, preserving evaluation order", () => {
+  const body = (expr) => `import {useData} from "./lib";export function useRows(){${expr}}`;
+  for (const expr of [
+    "return useData() ?? []",
+    "const rows=useData()?.map(x=>x.id) ?? [];return rows",
+  ]) {
+    const source = body(expr);
+    assert.equal(analysis(source).dropped.length, 1);
+    const edit = proposal(source);
+    assert.match(edit.source, /const dataResult = useData\(\);/);
+    assert.doesNotMatch(edit.source, /useMemo/);
+    assert.deepEqual(analysis(edit.source).dropped, []);
+    assert.equal(proposal(edit.source), undefined);
+  }
+  for (const expr of [
+    "const dataResult=0;return useData() ?? []",
+    "return enabled && useData() || []",
+    "return read().wrap(useData()) ?? []",
+  ])
+    assert.equal(proposal(body(expr)), undefined);
+});
+
+test("keep a memo consumed by an aliased effect, including a projection", () => {
+  for (const alias of ["const observe = React.useEffect;", "const {useEffect: observe} = React;"]) {
+    const source =
+      lib +
+      `import React from "react";${alias}
+      export function View({a}){const y=React.useMemo(()=>make(a),[a]);observe(()=>read(y.x),[y.x]);return <p>{y}</p>}`;
+    assert.equal(proposal(source), undefined);
+  }
+});
+
+test("a clean project can acquire an effect error that needs a human decision", () => {
+  const source =
+    lib +
+    'import {useEffect as observe} from "react";export function View({a}){observe(()=>read(a),[]);return <p/>}';
+  assert.deepEqual(oxlint({ [file]: source }), []);
+  withProject({ [file]: source }, config, (root) => {
+    runOxlint(root, {}, true);
+    assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
+    const diagnostics = runOxlint(root).diagnostics;
+    assert.deepEqual(
+      diagnostics.map((d) => d.rule),
+      ["exhaustive-deps"],
+    );
+    assert.match(diagnostics[0].message, /'a'/);
   });
 });

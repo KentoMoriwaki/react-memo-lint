@@ -11,7 +11,7 @@ import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
 import { plan } from "../selective/plan.js";
-import { RULES } from "./memo-lint.js";
+import { RULES, type Finding } from "./memo-lint.js";
 import { analyze } from "./analyze.js";
 
 // Oxlint can only report positions in the current text. Vite also correlates
@@ -21,7 +21,7 @@ export function selectionFindings(program: Program, file: string, events: EventL
     (target) => target.file === file && !target.optOut,
   );
   return unselectedTargets(targets, new Map([[file, events]])).map(({ name, line, column }) => ({
-    rule: "require-compilation",
+    rule: "require-compilation" as const,
     kind: hookName(name) ? "hook-not-compiled" : "not-selected",
     file,
     loc: { line, column },
@@ -68,7 +68,9 @@ const selectivePlan = perText((filename, text, context) => {
     !/useMemo|useCallback/.test(text)
   )
     return;
-  return plan(file, text, project, compilation.deref(), findings);
+  const tips = new Map<Finding, string>();
+  const edit = plan(file, text, project, compilation.deref(), findings, tips);
+  return { edit, tips };
 });
 
 const redundantMemoization: CreateRule = {
@@ -76,7 +78,7 @@ const redundantMemoization: CreateRule = {
   create(context) {
     return {
       Program(node) {
-        const edit = selectivePlan(context);
+        const edit = selectivePlan(context)?.edit;
         if (edit?.kind !== "remove") return;
         context.report({
           node,
@@ -101,7 +103,10 @@ function memoRule(rule: string): CreateRule {
         Program(node) {
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
-            const edit = rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
+            const selective =
+              rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
+            const edit = selective?.edit;
+            const tip = selective?.tips.get(finding);
             if (
               edit?.kind === "restore" &&
               edit.loc.line === finding.loc?.line &&
@@ -122,7 +127,9 @@ function memoRule(rule: string): CreateRule {
               message:
                 rule === "require-compilation"
                   ? withRepair(rule, finding.message, finding.kind)
-                  : finding.message,
+                  : tip
+                    ? tip + "\n" + finding.message
+                    : finding.message,
             });
           }
         },
