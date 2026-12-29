@@ -3,16 +3,18 @@ import plugin from "./oxlint.js";
 
 export type Severity = "off" | "warn" | "error";
 
-// Leave opt-in checks and rules for maintaining manual memos out of the preset.
+const selective = [
+  "memo-dependencies",
+  "preserve-manual-memoization",
+  "use-memo",
+  "no-redundant-memoization",
+];
 const optional = [
   "capitalized-calls",
   "exhaustive-effect-dependencies",
   "hooks",
-  "memo-dependencies",
   "no-deriving-state-in-effects",
-  "preserve-manual-memoization",
   "syntax",
-  "use-memo",
   "void-use-memo",
 ];
 
@@ -31,7 +33,11 @@ export function reactMemoLint({
   jsPlugins: string[];
   rules: Record<string, Severity>;
 } {
-  const { directories } = loadProject(root);
+  const { directories, manualMemoization } = loadProject(root);
+  const excluded = new Set([
+    ...optional,
+    ...(manualMemoization === "selective" ? ["no-wide-memo-scope"] : selective),
+  ]);
   return {
     files: directories.map((dir) => `${dir}/**/*.{${sourceExtensions.join(",")}}`),
     excludeFiles: declarationExtensions.map((ext) => `**/*.d.${ext}`),
@@ -39,7 +45,7 @@ export function reactMemoLint({
     rules: {
       ...Object.fromEntries<Severity>(
         Object.keys(plugin.rules)
-          .filter((name) => !optional.includes(name))
+          .filter((name) => !excluded.has(name))
           // Only missing library contracts are advisory.
           .map((name) => [
             `react-memo/${name}`,

@@ -18,7 +18,7 @@ interface Candidate {
   st: Statement[];
   hir: MemoIR["hir"];
 }
-interface Observed extends Candidate {
+export interface Observed extends Candidate {
   rows: Row[];
   renderCalls: Map<number, string[]>;
 }
@@ -35,11 +35,15 @@ interface Edit {
   loc: Position;
 }
 
-function candidates(
+export function candidates(
   file: string,
   source: string,
   result: Compilation,
-  { findings, include }: { findings?: Finding[]; include?: (start: number) => boolean } = {},
+  {
+    findings,
+    include,
+    selective,
+  }: { findings?: Finding[]; include?: (start: number) => boolean; selective?: boolean } = {},
 ) {
   if (result.events.some((e) => e.kind === "TransformError")) return [];
   const events = new Map(
@@ -75,7 +79,7 @@ function candidates(
       if (dropped.some((d) => d.functionLoc?.line === line && d.functionLoc.column === column))
         return;
       const st = statements(fn);
-      if (!st.some((s) => s.movable)) return;
+      if (!selective && !st.some((s) => s.movable)) return;
       const candidate = { fn, name: id.name, st, hir: event.memoIr.hir };
       functions.push({
         ...candidate,
@@ -105,7 +109,7 @@ function candidates(
 
 // Expand through cache tests first, then through uncached declarations.
 // Props, state and hook results are leaves.
-function conditions({ st, rows, renderCalls }: Observed) {
+export function conditions({ st, rows, renderCalls }: Observed, paths = false) {
   const stable = new Set<string>(),
     edges = new Map<string, Iterable<string>>();
   for (const s of st) {
@@ -142,7 +146,12 @@ function conditions({ st, rows, renderCalls }: Observed) {
       seen = new Set<string>();
     function expand(ref: string) {
       const name = ref.split(/[?.\[]/, 1)[0];
-      if (seen.has(name) || stable.has(name)) return;
+      if (stable.has(name)) return;
+      if (paths && !edges.has(name)) {
+        roots.add(ref);
+        return;
+      }
+      if (seen.has(name)) return;
       seen.add(name);
       if (edges.has(name)) for (const dep of edges.get(name)!) expand(dep);
       else roots.add(name);
@@ -154,7 +163,7 @@ function conditions({ st, rows, renderCalls }: Observed) {
 
 // Produce both the exact Oxlint edit and the source used to verify it.
 // Match sites by original offset, including repeated JSX and renamed bindings.
-function rewrite(source: string, plans: Plan[]) {
+export function rewrite(source: string, plans: Plan[]) {
   let text = "",
     cursor = 0;
   const offsets: [number, number | null][] = [];

@@ -1,0 +1,281 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { reactCompiler } from "react-memo-lint/vite";
+import { reactMemoLint } from "react-memo-lint";
+import { analyzeSource } from "react-memo-lint/analysis";
+import { compileModule, compileSource } from "../dist/compile.js";
+import { plan } from "../dist/selective/plan.js";
+import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
+
+const config = { manualMemoization: "selective" };
+const file = "example.tsx";
+const proposal = (source) => plan(file, source, config);
+const analysis = (source) => analyzeSource(file, source).functions[0];
+const deps = (source, name) => analysis(source).computations.find((r) => r.name === name)?.deps;
+const lib = 'import {make, calc, read} from "./lib";\n';
+const panel = (declaration, initial = "0") =>
+  lib +
+  `import {useState} from "react";
+export function Panel({a}) {
+  ${declaration}
+  const [b] = useState(${initial});
+  const result = calc(key, b);
+  return <div>{result}</div>;
+}`;
+
+test("the project opts in without changing existing projects or the Compiler gates", () => {
+  for (const mode of [undefined, "forbid", "selective"]) {
+    withProject({ [file]: lib }, { manualMemoization: mode }, (root) => {
+      const { rules } = reactMemoLint({ root });
+      for (const name of [
+        "no-bailout",
+        "no-dropped-memoization",
+        "require-compilation",
+        "exhaustive-deps",
+        "no-compiler-opt-out",
+      ])
+        assert.equal(rules["react-memo/" + name], "error");
+      for (const name of [
+        "no-redundant-memoization",
+        "memo-dependencies",
+        "preserve-manual-memoization",
+        "use-memo",
+      ])
+        assert.equal(rules["react-memo/" + name], mode === "selective" ? "error" : undefined);
+      assert.equal(
+        rules["react-memo/no-wide-memo-scope"],
+        mode === "selective" ? undefined : "error",
+      );
+    });
+  }
+  withProject({ [file]: lib }, { manualMemoization: "other" }, (root) =>
+    assert.throws(() => reactMemoLint({ root }), /manualMemoization/),
+  );
+});
+
+test("rank an actual split guard ahead of a move and check the primitive alternative", () => {
+  const moved = panel("").replace("const result", "const key = make(a); const result");
+  assert.deepEqual(analysis(moved).dropped, []);
+  assert.deepEqual(deps(moved, "key"), ["a", "b"]);
+  for (const initial of ["0", "read(key)"]) {
+    const source = panel("const key = make(a);", initial);
+    const edit = proposal(source);
+    assert.equal(edit.kind, "restore");
+    assert.match(edit.message, /useMemo.*\[a\]/);
+    assert.deepEqual(deps(edit.source, "key"), ["a"]);
+    assert.deepEqual(deps(edit.source, "result"), ["b", "key"]);
+    const primitive = panel("const key = String(make(a));", initial);
+    assert.deepEqual(deps(primitive, "result"), deps(edit.source, "result"));
+    assert.equal(proposal(edit.source), undefined);
+  }
+});
+
+test("move on equal conditions, preserving comments, hook order and CRLF", () => {
+  const source =
+    lib +
+    `import {useState} from "react";
+export function useValue(a) {
+  // keep with key
+  const key = make(a)
+  const [b] = useState(0)
+  read(key)
+  return key
+}`.replaceAll("\n", "\r\n");
+  const edit = proposal(source);
+  assert.match(edit.source, /useState\(0\);\r\n  \/\/ keep with key\r\n  const key/);
+  assert.doesNotMatch(edit.source, /useMemo/);
+  assert.deepEqual(deps(edit.source, "key"), ["a"]);
+  assert.equal(proposal(edit.source), undefined);
+});
+
+test("a callback crossing hooks gets useCallback and keeps its original body", () => {
+  const source = `import {useRef,useState} from "react";
+import {act, notify, compute, Box, useMenu, useFlag} from "./lib";
+export function Row({item}) {
+  const ref = useRef(null);
+  const [,setOpen] = useState(false);
+  const rename = () => setOpen(true);
+  const select = (i:number) => {ref.current=true; act(notify(item.id,i))};
+  const menu = useMenu({open:()=>setOpen(true),rename,select});
+  const flag = useFlag(item.id);
+  const options = compute(item,{select,pin:{checked:flag,toggle:()=>act(!flag)}});
+  return <Box options={options} menu={menu} />;
+}`;
+  const edit = proposal(source);
+  assert.match(
+    edit.source,
+    /useCallback\(\(i:number\) => \{ref.current=true; act\(notify\(item.id,i\)\)\}, \[ref, item\]\)/,
+  );
+  assert.deepEqual(analysis(edit.source).dropped, []);
+  assert.equal(proposal(edit.source), undefined);
+});
+
+test("recheck interacting removals and compare generated JS, not just reported deps", async () => {
+  const source =
+    lib +
+    `import {useMemo} from "react";
+export function View({a}) {
+  const y = useMemo(()=>make(a),[a]);
+  const z = useMemo(()=>calc(y),[y]);
+  return <p>{z}</p>
+}`;
+  const edit = proposal(source);
+  assert.equal(edit.kind, "remove");
+  assert.match(edit.source, /const y = useMemo/);
+  assert.match(edit.source, /const z = calc\(y\)/);
+  assert.equal(
+    (await compileModule(file, source)).code,
+    (await compileModule(file, edit.source)).code,
+  );
+  assert.equal(proposal(edit.source), undefined);
+  const original =
+    lib +
+    'import {useMemo} from "react";export function View({a}){const y=useMemo(()=>make(a),[a]);return <p>{y(a)}</p>}';
+  const unwrapped = original.replace("useMemo(()=>make(a),[a])", "make(a)");
+  assert.deepEqual(deps(original, "y"), deps(unwrapped, "y"));
+  assert.notEqual(compileSource(file, original).code, compileSource(file, unwrapped).code);
+  assert.equal(proposal(original), undefined);
+});
+
+test("guard against comment loss, shadowing, effects, impure calls and conditional hooks", () => {
+  const sources = [
+    lib +
+      'import {useMemo} from "react";export function View({a}){const y=useMemo(/* keep */()=>make(a),[a]);return <p>{y}</p>}',
+    lib +
+      'import {useMemo as cache} from "react";export function View({a,cache}){const y=cache(()=>make(a),[a]);return <p>{y}</p>}',
+    lib +
+      'import React from "react";export function View({a}){const y=React.useMemo(()=>make(a),[a]);const x=y;React.useEffect(()=>read(x),[x]);return <p>{y}</p>}',
+    panel("const key = Date.now();"),
+    panel("const key = make(a);", "read(key)").replace("Panel({a})", "Panel({a,useMemo})"),
+    panel("if(!a)return null; const key=make(a);", "read(key)"),
+  ];
+  for (const source of sources) assert.equal(proposal(source), undefined, source);
+});
+
+test("one Oxlint fix handles additions and removals, then reaches a fixed point", () => {
+  const source =
+    panel("const key = make(a);").replace("{useState}", "{useMemo, useState}") +
+    `
+export function Other({a}) {
+  const value = useMemo<Result>(()=>make(a),[a]);
+  return <p>{value}</p>
+}`;
+  const redundant =
+    lib +
+    'import {useCallback} from "react";export function View({a}){const y=useCallback(()=>{ make(a) },[a]);return <p>{y()}</p>}';
+  withProject({ [file]: source, "other.tsx": redundant }, config, (root) => {
+    const read = () =>
+      [file, "other.tsx"].map((name) => readFileSync(join(root, "src", name), "utf8"));
+    const before = runOxlint(root).diagnostics;
+    assert.deepEqual(before.map((d) => d.rule).sort(), [
+      "no-dropped-memoization",
+      "no-redundant-memoization",
+    ]);
+    const drop = before.find((d) => d.file === file);
+    assert.match(drop.message, /useMemo.*\[a\]/);
+    assert.doesNotMatch(drop.message, /String\(\)/);
+    runOxlint(root, {}, true);
+    const fixed = read();
+    assert.match(fixed[0], /key = useMemo/);
+    assert.match(fixed[0], /value: Result = make\(a\)/);
+    assert.doesNotMatch(fixed[1], /useCallback/);
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+    runOxlint(root, {}, true);
+    assert.deepEqual(read(), fixed);
+  });
+});
+
+test("delegate memo dependencies only; keep effect errors, React.memo and bailout checks", () => {
+  const diagnostics = oxlint(
+    {
+      "effects.tsx":
+        lib +
+        `import React, {useEffect as observe,useInsertionEffect,useMemo} from "react";
+    export function View({a,b}) {
+      const item = {a};
+      const result = useMemo(()=>make(item),[item]);
+      observe(()=>read(b),[]);
+      useInsertionEffect(()=>read(b),[]);
+      React.useLayoutEffect(()=>read(b),[]);
+      return <p>{result}</p>
+    }
+    export const Wrapper = React.memo(View);`,
+      "missing.tsx":
+        lib +
+        'import {useCallback} from "react";export function View({a}){const run=useCallback(()=>make(a),[]);return <button onClick={run}/>}',
+      "wide.tsx": panel("const key = make(a);").replace(
+        "const [b] = useState(0);",
+        "const b = read(a);",
+      ),
+    },
+    config,
+  );
+  const effects = diagnostics.filter((d) => d.rule === "exhaustive-deps");
+  assert.equal(effects.length, 3);
+  assert.ok(effects.every((d) => d.message.includes("'b'")));
+  assert.equal(diagnostics.filter((d) => d.rule === "no-manual-memoization").length, 1);
+  for (const rule of ["memo-dependencies", "no-bailout"])
+    assert.ok(diagnostics.some((d) => d.rule === rule && d.file === "missing.tsx"));
+  assert.deepEqual(
+    diagnostics.filter((d) => d.file === "wide.tsx"),
+    [],
+  );
+});
+
+test("a chain of derived lists does not depend on unrelated state after repair", () => {
+  const source = `import {useState} from "react";
+import {Cell,Box} from "./lib";
+export function List({rows,category,q}){
+  const items=rows.filter(r=>r.category===category);
+  const visible=items.filter(r=>r.name.includes(q));
+  const ids=visible.map(r=>r.id);
+  const [draft]=useState("");
+  return <Box ids={ids} draft={draft}>{visible.map(row=><Cell row={row}/>)}</Box>;
+}`;
+  const edit = proposal(source);
+  assert.match(edit.message, /visible.*useMemo.*\[items, q\]/);
+  assert.deepEqual(deps(edit.source, "items"), ["category", "rows"]);
+  assert.deepEqual(deps(edit.source, "visible"), ["items", "q"]);
+  assert.deepEqual(deps(edit.source, "ids"), ["visible"]);
+  assert.equal(proposal(edit.source), undefined);
+});
+
+test("a dropped scope without a verified fix still fails lint", () => {
+  const source = panel("const key = Date.now();");
+  const reports = oxlint({ [file]: source }, config);
+  const dropped = reports.find((d) => d.rule === "no-dropped-memoization");
+  assert.equal(dropped.severity, "error");
+  assert.match(dropped.message, /子コンポーネント/);
+  assert.doesNotMatch(dropped.message, /String\(\)|生成コードの比較条件/);
+});
+
+test("independent repairs are reconsidered until stable without a diagnostic limit", () => {
+  const source =
+    lib +
+    `import {useMemo,useState} from "react";
+    export function Grid({rows}) {
+      const first=rows.map(x=>x.first);
+      const last=rows.map(x=>x.last);
+      const [sort]=useState(0);
+      return <div>{calc(first, last, sort)}</div>;
+    }`;
+  const edit = proposal(source);
+  assert.equal(analysis(source).dropped.length, 2);
+  assert.deepEqual(analysis(edit.source).dropped, []);
+  assert.equal(proposal(edit.source), undefined);
+});
+
+test("Vite still rejects the drop and emits exactly the verified Compiler output after repair", async () => {
+  const source = panel("const key = make(a);");
+  await withProject({ [file]: source }, config, async (root) => {
+    const [plugin] = reactCompiler({ root });
+    const path = join(root, "src", file);
+    const transform = (text) => plugin.transform.handler.call({ environment: {} }, text, path);
+    await assert.rejects(transform(source), /no-dropped-memoization/);
+    const { source: fixed } = proposal(source);
+    const result = await transform(fixed);
+    assert.equal(result.code, compileSource(path, fixed).code);
+  });
+});

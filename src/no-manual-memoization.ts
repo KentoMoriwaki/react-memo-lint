@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+import { findProject } from "./project.js";
 import type { SourceCode, Scope, CreateRule, ESTree } from "@oxlint/plugins";
 import { withRepair } from "./repair.js";
 import type { Node, MaybeNode } from "./ast.js";
@@ -10,8 +12,6 @@ import {
   unwrap,
   walk,
 } from "./ast.js";
-
-const manual = new Set(["useMemo", "useCallback", "memo"]);
 
 function moduleBinding(source: SourceCode, id: Node & { name: string }) {
   for (let scope: Scope | null = source.getScope(id); scope; scope = scope.upper) {
@@ -83,6 +83,8 @@ export const noManualMemoization: CreateRule = {
   },
   create(context) {
     const source = context.sourceCode;
+    const selective = findProject(dirname(context.filename))?.manualMemoization === "selective";
+    const manual = new Set(selective ? ["memo"] : ["useMemo", "useCallback", "memo"]);
     const references = new Map<Node, string>();
     const called = new Set<Node>();
     function remember(node: Node, name?: string) {

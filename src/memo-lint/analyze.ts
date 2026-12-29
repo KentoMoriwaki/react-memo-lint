@@ -15,7 +15,7 @@ export function analyze(
   text: string,
   result: Compilation,
   project: Project | undefined,
-  { vite = false, droppedOnly = false } = {},
+  { vite = false, droppedOnly = false, trial = false } = {},
 ) {
   let ast: babel.types.File | undefined;
   const astFor = () => (ast ??= parse(filename, text));
@@ -27,6 +27,7 @@ export function analyze(
   });
   replay(filename, result.events, lint.logger);
   const { findings } = lint.result({ files: vite || droppedOnly ? [] : [filename], astFor });
+  if (trial) return findings;
   const dropped = findings.filter((f) => f.rule === "no-dropped-memoization");
   // Scope verification only needs the affected functions. The explanation
   // would parse the generated code and inspect guards for excluded functions.
@@ -43,7 +44,12 @@ export function analyze(
     }
   }
   for (const finding of findings) {
-    finding.message = withRepair(finding.rule, finding.message, finding.kind);
+    finding.message = withRepair(
+      finding.rule,
+      finding.message,
+      finding.kind,
+      project?.manualMemoization === "selective",
+    );
   }
   return findings;
 }

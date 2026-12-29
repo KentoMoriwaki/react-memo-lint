@@ -10,6 +10,11 @@
       "description": "Oxlint と Vite で検査するディレクトリ",
       "$ref": "#/definitions/paths"
     },
+    "manualMemoization": {
+      "description": "useMemo と useCallback を禁止するか、Compiler の出力に応じて使うか",
+      "enum": ["forbid", "selective"],
+      "default": "forbid"
+    },
     "tsconfig": {
       "description": "型情報の取得に使う tsconfig",
       "default": "tsconfig.json",

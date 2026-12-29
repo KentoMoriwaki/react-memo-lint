@@ -10,6 +10,7 @@ import { withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
+import { plan } from "../selective/plan.js";
 import { RULES } from "./memo-lint.js";
 import { analyze } from "./analyze.js";
 
@@ -57,14 +58,64 @@ function findings(context: Context, rule: string) {
   ));
 }
 
+const selectivePlan = perText((filename, text, context) => {
+  const file = resolve(filename);
+  const project = findProject(dirname(file));
+  if (project?.manualMemoization !== "selective") return;
+  const { findings, compilation } = analysis(context);
+  if (
+    !findings.some((f) => f.rule === "no-dropped-memoization") &&
+    !/useMemo|useCallback/.test(text)
+  )
+    return;
+  return plan(file, text, project, compilation.deref(), findings);
+});
+
+const redundantMemoization: CreateRule = {
+  meta: { type: "problem", schema: [], fixable: "code" },
+  create(context) {
+    return {
+      Program(node) {
+        const edit = selectivePlan(context);
+        if (edit?.kind !== "remove") return;
+        context.report({
+          node,
+          loc: edit.loc,
+          message: edit.message,
+          fix: (fixer) => fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source),
+        });
+      },
+    };
+  },
+};
+
 function memoRule(rule: string): CreateRule {
   return {
-    meta: { type: "problem", schema: [] },
+    meta: {
+      type: "problem",
+      schema: [],
+      fixable: rule === "no-dropped-memoization" ? "code" : undefined,
+    },
     create(context) {
       return {
         Program(node) {
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
+            const edit = rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
+            if (
+              edit?.kind === "restore" &&
+              edit.loc.line === finding.loc?.line &&
+              edit.loc.column === finding.loc.column
+            ) {
+              context.report({
+                node,
+                loc: edit.loc,
+                message: edit.message + "\n" + finding.message,
+                fix: (fixer) =>
+                  fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source),
+              });
+              continue;
+            }
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
@@ -128,4 +179,5 @@ const wideMemoScope: CreateRule = {
 export const memoRules = {
   ...Object.fromEntries(Object.keys(RULES).map((name) => [name, memoRule(name)])),
   "no-wide-memo-scope": wideMemoScope,
+  "no-redundant-memoization": redundantMemoization,
 };

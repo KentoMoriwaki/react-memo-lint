@@ -64,10 +64,23 @@ const fixes: Record<string, string> = {
     "まず必要な値だけを返し、参照全体が必要なら処理を子コンポーネントに移してください。",
 };
 
-export function withRepair(rule: RepairRule, message: string, kind?: string) {
-  const fix = kind && fixes[kind];
+const selectiveFixes: Record<string, string> = {
+  "memo-extra-dependency": "余分な依存を除き、意図した挙動を確認してください。",
+  "memo-missing-dependency": "依存を補い、最新値を使う挙動を確認してください。",
+  "unfrozen-across-hooks":
+    "自動修正案がない場合は、描画に依存しない純粋な計算をコンポーネントの外に出すか、計算と利用箇所を別の hook や子コンポーネントにまとめてください。",
+  "unfrozen-hook-input":
+    "自動修正案がない場合は、hook に渡す値を絞るか、計算を専用の hook に切り出してください。",
+};
+
+export function withRepair(rule: RepairRule, message: string, kind?: string, selective = false) {
+  const fix = kind && ((selective && selectiveFixes[kind]) || fixes[kind]);
   // Start at the rule so the stage order and recheck instructions are visible.
-  const guide = "node_modules/react-memo-lint/docs/memo-lint.md#" + rule;
+  const guide =
+    "node_modules/react-memo-lint/docs/" +
+    (selective && (rule === "no-dropped-memoization" || kind?.startsWith("memo-"))
+      ? "selective-memo.md"
+      : "memo-lint.md#" + rule);
   const detail = fix ? message + "\n" + fix : message;
   return `${detail}\n[手順 ${steps[rule]}] 修正前に読む → ${guide}`;
 }
