@@ -343,3 +343,55 @@ test("a clean project can acquire an effect error that needs a human decision", 
     assert.match(diagnostics[0].message, /'a'/);
   });
 });
+
+test("the documented onError example fixes both reports by removing the forward reference", () => {
+  const guide = readFileSync(new URL("../docs/selective-memo.md", import.meta.url), "utf8");
+  const section = guide.split('id="callback-before-declaration"')[1];
+  const imports =
+    'import {useAction, useLoaded, usePending, isNetworkError, load, save, describe} from "./lib";';
+  const [before, after] = [...section.matchAll(/```tsx\n([\s\S]*?)```/g)].map(
+    ([, body]) => `${imports}\nexport function Panel() {\n${body}}`,
+  );
+  const variants = (source) => ({
+    "input.tsx": source,
+    "across.tsx": source.replace("usePending(list.data)", "usePending()"),
+  });
+  for (const mode of [config, {}]) {
+    const reports = oxlint(variants(before), mode);
+    for (const name of ["input.tsx", "across.tsx"]) {
+      const pair = reports.filter((r) => r.file === name).sort((a, b) => a.line - b.line);
+      assert.equal(pair.length, 2);
+      const [reference, crossing] = pair;
+      for (const report of pair) {
+        assert.equal(report.rule, "no-dropped-memoization");
+        assert.match(report.message, /宣言前の参照（L4 の `list`）を先に直し、再検査/);
+        assert.doesNotMatch(report.message, /hook の戻り値ではない|frozen ではありません/);
+      }
+      assert.match(reference.message, /hook の戻り値 `list`[^]*onError.*宣言後の関数/);
+      assert.match(crossing.message, /書き換えられる可能性/);
+      assert.doesNotMatch(crossing.message, /String\(\)|計算を専用の hook|子コンポーネント/);
+    }
+    assert.deepEqual(oxlint(variants(after), mode), []);
+  }
+  assert.doesNotMatch(after, /useRef|useLayoutEffect/);
+  assert.equal(proposal(after), undefined);
+});
+
+test("a separate dropped scope on the same line keeps its own advice", () => {
+  const source = `import {useAction,useLoaded,usePending,describe,useOther} from "./lib";
+    export function Panel({a}) {
+      const {run}=useAction({onError:e=>list.setError(e)});
+      const list=useLoaded();
+      usePending(list.data);
+      const label=describe(list.error);
+      const key=describe(a);
+      const b=useOther();
+      return <p onClick={run}>{label}{describe(key,b)}</p>;
+    }`.replaceAll("\n", " ");
+  const reports = analysis(source).dropped;
+  assert.equal(reports.length, 3);
+  assert.equal(reports.filter((r) => r.message.includes("宣言前の参照")).length, 2);
+  const unrelated = reports.find((r) => r.message.startsWith("`key`"));
+  assert.doesNotMatch(unrelated.message, /宣言前の参照/);
+  assert.match(unrelated.message, /hook の後に移して/);
+});

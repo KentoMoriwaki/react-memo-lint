@@ -146,6 +146,8 @@ function restore(current: State, tips?: Guidance) {
       verified.every((b) => a === b || noWider(a.rows, b.rows, name)),
     );
     if (!best) {
+      // The shared diagnostic already points to the reference to fix first.
+      if (finding.facts?.unit?.referencesBeforeDeclaration) continue;
       tips?.set(
         finding,
         verified.length

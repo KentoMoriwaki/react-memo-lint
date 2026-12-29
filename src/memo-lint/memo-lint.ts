@@ -67,6 +67,14 @@ interface Callee {
   imported?: string;
   member?: string;
 }
+interface DroppedUnit {
+  start: number | null;
+  end: number | null;
+  values: string[];
+  hooks: ReturnType<typeof at>[];
+  referencesBeforeDeclaration?: ReturnType<typeof at>[];
+}
+
 export interface Finding {
   rule: keyof typeof RULES | "no-lint-suppression";
   kind?: string;
@@ -77,7 +85,7 @@ export interface Finding {
   message: string;
   facts?: Record<string, unknown> & {
     value?: { name: string | null };
-    unit?: { values: string[]; hooks: { name: string | null; line: number | null }[] };
+    unit?: DroppedUnit;
     usedBy?: { name: string | null; usedBeforeDeclaration: boolean } | null;
   };
 }
@@ -177,7 +185,7 @@ function droppedMemoFindings(
   const start = lineOf(f.loc);
   const end = lineOf(f.extendedBy?.loc);
   const unitText = `${start}〜${end} のメモ化の単位に hook があるため、Compiler は単位ごとキャッシュをやめました（メモ化されていない値: ${listUpTo(valueNames, 6) || "値"}）。`;
-  const unit = {
+  const unit: DroppedUnit = {
     start: f.loc?.line ?? null,
     end: f.extendedBy?.loc?.line ?? null,
     values: [...f.values],
@@ -218,8 +226,8 @@ function droppedMemoFindings(
   const hoisted = (f.hoisted ?? []).map((h) => {
     const name = `\`${h.name}\``;
     const use = h.user
-      ? `${h.user.name ? `\`${h.user.name}\`` : "closure"}（${lineOf(h.user.loc)}）`
-      : `${start} の closure`;
+      ? `${h.user.name ? `\`${h.user.name}\`` : "クロージャ"}（${lineOf(h.user.loc)}）`
+      : `${start} のクロージャ`;
     const facts = {
       variable: at(h.name, h.declLoc),
       usedBy: h.user
@@ -237,7 +245,7 @@ function droppedMemoFindings(
         kind: "hoisted-hook-value",
         loc: h.user?.loc ?? f.loc,
         facts,
-        message: `hook の戻り値 ${name}（${lineOf(h.declLoc)} で宣言）を、宣言より前の ${use} で使っています。最初に使う所から宣言までが 1 つの単位になりました。${unitText}`,
+        message: `hook の戻り値 ${name}（${lineOf(h.declLoc)} で宣言）を、宣言より前の${use}で使っています。最初に使う所から宣言までが 1 つの単位になりました。${unitText}`,
       };
     }
     const userNote = h.user?.name
@@ -250,7 +258,7 @@ function droppedMemoFindings(
       kind: "hoisted-declaration",
       loc: h.user?.loc ?? f.loc,
       facts,
-      message: `${name}（${lineOf(h.declLoc)} で宣言）を、宣言より前の ${use} で使っています。${userNote}最初に使う所から宣言までが 1 つの単位になりました。${unitText}`,
+      message: `${name}（${lineOf(h.declLoc)} で宣言）を、宣言より前の${use}で使っています。${userNote}最初に使う所から宣言までが 1 つの単位になりました。${unitText}`,
     };
   });
   if (!hoisted.length && f.extendedBy?.reason === "hoisted") {
@@ -259,12 +267,18 @@ function droppedMemoFindings(
       kind: "hoisted-hook-value",
       loc: f.loc,
       facts: { variable: at(f.extendedBy.hoisted, f.extendedBy.loc), usedBy: null, unit },
-      message: `hook の戻り値 \`${f.extendedBy.hoisted}\`（${end} で宣言）を、宣言より前の closure で使っています。${unitText}`,
+      message: `hook の戻り値 \`${f.extendedBy.hoisted}\`（${end} で宣言）を、宣言より前のクロージャで使っています。${unitText}`,
     });
   }
 
   // 値ごと
   const roots = f.roots ?? [];
+  // Associate reports by the actual dropped scope, even when several
+  // scopes share source lines or the affected bindings have different names.
+  if (roots.length && hoisted.length)
+    unit.referencesBeforeDeclaration = hoisted.map(({ facts, loc }) =>
+      at(facts.variable.name, loc),
+    );
   if (roots.length || hoisted.length) {
     return [
       ...hoisted,
@@ -300,7 +314,9 @@ function droppedMemoFindings(
             message: `引数の残り ${name}（${lineOf(r.loc)}、\`{ …, ...${r.name} }\`）は、関数の入口で作る新しい object で、frozen ではありません。hook ${listUpTo(crossed, 3)} をまたいだ後で、${listUpTo(where, 3)} に渡され、書き換えられるかもしれないとされています。${unitText}`,
           };
         }
-        const message = `${name}（${lineOf(r.loc)}）は frozen ではありません（hook の戻り値ではない）。hook ${listUpTo(crossed, 3)} をまたいだ後で、${through ? `${name} を使う関数が${through}、` : ""}${listUpTo(where, 3)} に渡され、書き換えられるかもしれないとされています。`;
+        const value = `${name}（${lineOf(r.loc)}）`;
+        const passed = through ? `${value}を使う関数が${through}` : `${value}が`;
+        const message = `${passed} hook ${listUpTo(crossed, 3)} をまたいだ後で、${listUpTo(where, 3)} に渡されています。Compiler はここで ${name} が書き換えられる可能性があると判断しました。`;
         const blocker = r.hooks.find((h) => h.usesRoot);
         if (!blocker) {
           const reads = [...new Set(r.hooks.flatMap((h) => h.reads))].sort((a, b) => a.id - b.id);

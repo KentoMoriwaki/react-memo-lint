@@ -48,10 +48,24 @@ export function analyze(
     }
   }
   for (const finding of findings) {
+    const refs = finding.facts?.unit?.referencesBeforeDeclaration;
+    let { kind, message } = finding;
+    if (refs) {
+      const targets = refs
+        .map(({ name, line }) => (line ? "L" + line + " の " : "") + "`" + name + "`")
+        .join("、");
+      const order =
+        "同じ単位では、宣言前の参照（" +
+        targets +
+        "）を先に直し、再検査してください。ほかの報告も一緒に消えることがあります。";
+      message = order + "\n" + message;
+      // Don't recommend an independent rewrite until the next lint pass.
+      if (kind !== "hoisted-hook-value" && kind !== "hoisted-declaration") kind = undefined;
+    }
     finding.message = withRepair(
       finding.rule,
-      finding.message,
-      finding.kind,
+      message,
+      kind,
       project?.manualMemoization === "selective",
     );
   }

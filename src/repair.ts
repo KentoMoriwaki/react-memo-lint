@@ -22,6 +22,9 @@ const primitive =
 const declaration =
   "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
 
+const hookDeclaration =
+  "hook の順序を保ち、宣言後にしか使わない関数は宣言の後に移してください。先の hook に渡す onError などが後の値を読む場合は、その値を使う処理だけを宣言後の関数に移せるか確認してください。";
+
 const fixes: Record<string, string> = {
   "library-hook":
     "実装を確認し、示されたキーで react-memo.config.json の contracts に契約を追加してください。",
@@ -46,7 +49,7 @@ const fixes: Record<string, string> = {
   "ref-across-hooks": "ref と、それを直接使う処理を同じ hook に移してください。",
   "use-in-expression": "条件を保ったまま use() の結果を変数に取り出してください。",
   "use-in-loop": "ループの処理を子コンポーネントに分け、そこで use() を呼んでください。",
-  "hoisted-hook-value": "hook 同士の順序を保ってください。" + declaration,
+  "hoisted-hook-value": hookDeclaration,
   "hoisted-declaration": declaration,
   "unfrozen-across-hooks":
     primitive +
@@ -65,8 +68,6 @@ const fixes: Record<string, string> = {
 };
 
 const selectiveFixes: Record<string, string> = {
-  "hoisted-hook-value":
-    "hook の順序を保ち、宣言後に使う関数は宣言の後へ移してください。先の hook に渡す関数なら、後の hook への参照を外し、結果やエラーを呼び出し側で処理してください。",
   "ref-across-hooks":
     "ref の作成と ref を操作するイベント処理を専用の hook に集め、呼び出し側には必要なハンドラだけを返してください。ref.current は依存に入れません。",
   unexplained:
