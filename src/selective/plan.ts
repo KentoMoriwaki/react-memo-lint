@@ -220,12 +220,16 @@ export function plan(
     if (removed.size) {
       const labels = Array.from(removed, ([name, count]) => name + " " + count + " 件").join("、");
       repairs.push(
-        "Compiler の生成 JS が変わらない手動メモを外してください（" +
+        "Compiler の生成 JS が変わらない手動メモを外します（" +
           labels +
           "）。型の推論が変わる場合は変数に型を指定してください。",
       );
     }
-    return { ...first, source: current.source, message: repairs.join("\n") };
+    return {
+      ...first,
+      source: current.source,
+      message: "このファイルの自動修正内容\n" + repairs.join("\n"),
+    };
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof InspectionError)) throw error;
   }

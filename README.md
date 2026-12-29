@@ -4,6 +4,8 @@ Finds memoization that React Compiler silently gave up on, and builds with the s
 
 React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。既定の [`selective`](docs/selective-memo.md) では、普段は計算や関数をそのまま書き、必要な場合だけ `useMemo` / `useCallback` を使う。
 
+> **`selective` でメモ化の消失が出たら、手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと、再計算の条件が広いまま報告が消え、後から `--fix` を実行しても狭くできない。[直す順番と例](docs/selective-memo.md#直す順番)
+
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモの検査、opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
 
@@ -122,7 +124,8 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 1. `devDependencies` の tarball URL とロックファイルを更新し、アプリ・テスト・Storybook のすべてで同じ `reactCompiler()` を使う。
 2. `npx oxlint` で更新前後の差分を確認する。`selective` では別名で import した Effect などの依存漏れが新たに報告される場合がある。手動メモ関連のルールを上書きしている場合は、[設定ごとの検査内容](docs/selective-memo.md#設定と移行)も確認する。
-3. 修正案を確認してから `npx oxlint --fix` を実行する。差分を確認し、`npx oxlint`、型検査、テスト、ビルドを再実行する。手動メモを外して型推論が変わった場合は変数に型を指定する。
+3. `selective` では手で直す前に `npx oxlint --fix` を実行する。差分を確認し、`npx oxlint` で再検査して残った報告だけを手で直す。`forbid` では[従来の手順](docs/memo-lint.md)に従う。
+4. Oxlint、型検査、テスト、ビルドを再実行する。手動メモを外して型推論が変わった場合は変数に型を指定する。
 
 ### v0.6.0 から v0.6.1 への更新
 

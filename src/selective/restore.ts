@@ -104,7 +104,7 @@ function wrap(source: string, { fn }: Observed, target: Statement) {
   const text = use.ref + "(" + callback + ", " + deps + ")";
   return {
     edits: [...use.edits, { start: init.start!, end: init.end!, text }],
-    label: " を " + use.ref + "(…, " + deps + ") で包んでください。",
+    label: " を " + use.ref + "(…, " + deps + ") で包みます。",
   };
 }
 
@@ -142,7 +142,7 @@ function* moves(source: string, before: Observed, target: Statement, unsafe: Set
         label:
           " の宣言を " +
           s.names.join("、") +
-          " の後に移してください。" +
+          " の後に移します。" +
           (moved.size > target.names.length
             ? "一緒に移す宣言は " +
               [...moved].filter((n) => !target.names.includes(n)).join("、") +
@@ -281,8 +281,7 @@ function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
             { start, end: start, text },
             { start: hook.node.start!, end: hook.node.end!, text: local },
           ],
-          label:
-            " の式から " + callee + " の呼び出しだけを " + local + " として取り出してください。",
+          label: " の式から " + callee + " の呼び出しだけを " + local + " として取り出します。",
         },
       ],
     };

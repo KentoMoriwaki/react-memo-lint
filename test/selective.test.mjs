@@ -12,6 +12,7 @@ import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
 const config = { manualMemoization: "selective" };
 const forbid = { manualMemoization: "forbid" };
 const file = "example.tsx";
+const fixFirst = /^手で直す前に `npx oxlint --fix`.*`npx oxlint`.*残った報告だけ/;
 const proposal = (source) => plan(file, source, config);
 const analysis = (source) => analyzeSource(file, source).functions[0];
 const deps = (source, name) => analysis(source).computations.find((r) => r.name === name)?.deps;
@@ -79,6 +80,7 @@ test("omission matches selective and the documented upgrade setting preserves fo
     assert.equal(reports.length, 2);
     for (const { file, message } of reports) {
       assert.equal(readFileSync(join(root, "src", file), "utf8"), files[file]);
+      assert.doesNotMatch(message, /--fix/);
       assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
       const fallback = file === "input.tsx" ? '"use memo"' : "hook の後に移して";
       assert.ok(message.indexOf("String()") < message.indexOf(fallback));
@@ -207,7 +209,13 @@ export function Other({a}) {
       "no-dropped-memoization",
       "no-redundant-memoization",
     ]);
+    for (const { message } of before) {
+      assert.match(message, fixFirst);
+      assert.match(message, /このファイルの自動修正内容/);
+      assert.doesNotMatch(message, /包んでください|外してください|自動修正案がない場合/);
+    }
     const drop = before.find((d) => d.file === file);
+    assert.match(drop.message, /先に宣言を移すと.*条件が広いまま報告が消える/);
     assert.match(drop.message, /useMemo.*\[a\]/);
     assert.doesNotMatch(drop.message, /String\(\)/);
     runOxlint(root, {}, true);
@@ -218,6 +226,38 @@ export function Other({a}) {
     assert.deepEqual(runOxlint(root).diagnostics, []);
     runOxlint(root, {}, true);
     assert.deepEqual(read(), fixed);
+  });
+});
+
+test("run --fix before manual advice, leaving wider existing caches alone", () => {
+  const mixed =
+    panel("const key = Date.now();") +
+    `
+export function Other({a}) {
+  const key = make(a);
+  const [b] = useState(0);
+  const result = calc(key, b);
+  return <div>{result}</div>;
+}`;
+  const moved = panel("").replace("const result", "const key = make(a); const result");
+  withProject({ [file]: mixed, "wide.tsx": moved }, {}, (root) => {
+    const before = runOxlint(root).diagnostics.filter((d) => d.rule === "no-dropped-memoization");
+    assert.equal(before.length, 2);
+    for (const { message } of before) {
+      assert.match(message, fixFirst);
+      assert.doesNotMatch(message, /先に L4 の purity/);
+    }
+    assert.equal(before.filter((d) => d.message.includes("このファイルの自動修正内容")).length, 1);
+    runOxlint(root, {}, true);
+    const after = runOxlint(root).diagnostics;
+    assert.ok(after.every((d) => d.file === file));
+    const remaining = after.filter((d) => d.rule === "no-dropped-memoization");
+    assert.equal(remaining.length, 1);
+    assert.match(remaining[0].message, /先に L4 の purity/);
+    assert.doesNotMatch(remaining[0].message, /--fix/);
+    assert.equal(readFileSync(join(root, "src", "wide.tsx"), "utf8"), moved);
+    assert.deepEqual(deps(moved, "key"), ["a", "b"]);
+    assert.match(readFileSync(join(root, "src", file), "utf8"), /key = useMemo.*\[a\]/);
   });
 });
 
@@ -308,7 +348,7 @@ test("Vite still rejects the drop and emits exactly the verified Compiler output
     const [plugin] = reactCompiler({ root });
     const path = join(root, "src", file);
     const transform = (text) => plugin.transform.handler.call({ environment: {} }, text, path);
-    await assert.rejects(transform(source), /no-dropped-memoization/);
+    await assert.rejects(transform(source), /no-dropped-memoization.*npx oxlint --fix/);
     const { source: fixed } = proposal(source);
     const result = await transform(fixed);
     assert.equal(result.code, compileSource(path, fixed).code);
@@ -422,7 +462,8 @@ test("a separate dropped scope on the same line keeps its own advice", () => {
   const reports = analysis(source).dropped;
   assert.equal(reports.length, 3);
   assert.equal(reports.filter((r) => r.message.includes("宣言前の参照")).length, 2);
-  const unrelated = reports.find((r) => r.message.startsWith("`key`"));
+  const unrelated = reports.find((r) => r.message.includes("`key`（L1）が hook"));
+  assert.match(unrelated.message, fixFirst);
   assert.doesNotMatch(unrelated.message, /宣言前の参照/);
   assert.match(unrelated.message, /selective-memo\.md/);
 });

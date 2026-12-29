@@ -6,13 +6,13 @@ import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
 import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
-import { withRepair } from "../repair.js";
+import { fixDroppedFirst, fixFirst, withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
 import { plan } from "../selective/plan.js";
 import { RULES, type Finding } from "./memo-lint.js";
-import { analyze } from "./analyze.js";
+import { analyze, repairMessage } from "./analyze.js";
 
 // Oxlint can only report positions in the current text. Vite also correlates
 // targets in other modules once both sources have actually been transformed.
@@ -42,7 +42,7 @@ const analysis = perText<{
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   return {
     compilation: new WeakRef(result),
-    findings: analyze(file, text, result, findProject(dirname(file))),
+    findings: analyze(file, text, result, findProject(dirname(file)), { deferDropAdvice: true }),
     locations: result.events.map(({ fnLoc }) => ({ fnLoc })),
   };
 });
@@ -83,13 +83,34 @@ const redundantMemoization: CreateRule = {
         context.report({
           node,
           loc: edit.loc,
-          message: edit.message,
+          message: fixFirst + "\n" + edit.message,
           fix: (fixer) => fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source),
         });
       },
     };
   },
 };
+
+function dropMessage(
+  finding: Finding,
+  result: NonNullable<ReturnType<typeof selectivePlan>>,
+  primary: boolean,
+) {
+  const { edit, tips } = result;
+  if (!edit) {
+    const tip = tips.get(finding);
+    return (tip ? tip + "\n" : "") + repairMessage(finding, true);
+  }
+  // One edit covers the file. A sibling report may disappear as a result,
+  // so defer its manual instructions until the user checks the new text.
+  const preview = primary ? edit.message + "\n" : "";
+  return withRepair(
+    "no-dropped-memoization",
+    fixDroppedFirst + "\n" + preview + finding.message,
+    undefined,
+    true,
+  );
+}
 
 function memoRule(rule: string): CreateRule {
   return {
@@ -106,30 +127,22 @@ function memoRule(rule: string): CreateRule {
             const selective =
               rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
             const edit = selective?.edit;
-            const tip = selective?.tips.get(finding);
-            if (
+            const primary =
               edit?.kind === "restore" &&
               edit.loc.line === finding.loc?.line &&
-              edit.loc.column === finding.loc.column
-            ) {
-              context.report({
-                node,
-                loc: edit.loc,
-                message: edit.message + "\n" + finding.message,
-                fix: (fixer) =>
-                  fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source),
-              });
-              continue;
-            }
+              edit.loc.column === finding.loc.column;
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message:
-                rule === "require-compilation"
+              message: selective
+                ? dropMessage(finding, selective, primary)
+                : rule === "require-compilation"
                   ? withRepair(rule, finding.message, finding.kind)
-                  : tip
-                    ? tip + "\n" + finding.message
-                    : finding.message,
+                  : finding.message,
+              fix: primary
+                ? (fixer) =>
+                    fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source)
+                : undefined,
             });
           }
         },

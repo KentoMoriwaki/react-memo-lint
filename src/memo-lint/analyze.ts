@@ -3,9 +3,9 @@ import { defaultManualMemoization, type Project } from "../project.js";
 import babel from "@babel/core";
 import { explainDropped, parse } from "../inspect.js";
 import { suppressesReact } from "../suppression.js";
-import { withRepair } from "../repair.js";
+import { fixDroppedFirst, withRepair } from "../repair.js";
 import { version } from "../version.js";
-import { createMemoLint } from "./memo-lint.js";
+import { createMemoLint, type Finding } from "./memo-lint.js";
 import { replay } from "./replay.js";
 
 // Both paths inspect the exact source and IR of one transform. Vite only needs
@@ -18,8 +18,14 @@ export function analyze(
   {
     vite = false,
     droppedOnly = false,
+    deferDropAdvice = false,
     trial,
-  }: { vite?: boolean; droppedOnly?: boolean; trial?: babel.types.File } = {},
+  }: {
+    vite?: boolean;
+    droppedOnly?: boolean;
+    deferDropAdvice?: boolean;
+    trial?: babel.types.File;
+  } = {},
 ) {
   let ast = trial;
   const astFor = () => (ast ??= parse(filename, text));
@@ -47,27 +53,31 @@ export function analyze(
         });
     }
   }
+  const selective = (project?.manualMemoization ?? defaultManualMemoization) === "selective";
   for (const finding of findings) {
-    const refs = finding.facts?.unit?.referencesBeforeDeclaration;
-    let { kind, message } = finding;
-    if (refs) {
-      const targets = refs
-        .map(({ name, line }) => (line ? "L" + line + " の " : "") + "`" + name + "`")
-        .join("、");
-      const order =
-        "同じ単位では、宣言前の参照（" +
-        targets +
-        "）を先に直し、再検査してください。ほかの報告も一緒に消えることがあります。";
-      message = order + "\n" + message;
-      // Don't recommend an independent rewrite until the next lint pass.
-      if (kind !== "hoisted-hook-value" && kind !== "hoisted-declaration") kind = undefined;
-    }
-    finding.message = withRepair(
-      finding.rule,
-      message,
-      kind,
-      (project?.manualMemoization ?? defaultManualMemoization) === "selective",
-    );
+    const drop = selective && finding.rule === "no-dropped-memoization";
+    // Oxlint can distinguish a verified file edit from a remaining manual
+    // repair. Vite and standalone analysis only know that a scope was lost.
+    if (drop && project && deferDropAdvice) continue;
+    finding.message = (drop ? fixDroppedFirst + "\n" : "") + repairMessage(finding, selective);
   }
   return findings;
+}
+
+export function repairMessage(finding: Finding, selective: boolean) {
+  const refs = finding.facts?.unit?.referencesBeforeDeclaration;
+  let { kind, message } = finding;
+  if (refs) {
+    const targets = refs
+      .map(({ name, line }) => (line ? "L" + line + " の " : "") + "`" + name + "`")
+      .join("、");
+    const order =
+      "同じ単位では、宣言前の参照（" +
+      targets +
+      "）を先に直し、再検査してください。ほかの報告も一緒に消えることがあります。";
+    message = order + "\n" + message;
+    // Don't recommend an independent rewrite until the next lint pass.
+    if (kind !== "hoisted-hook-value" && kind !== "hoisted-declaration") kind = undefined;
+  }
+  return withRepair(finding.rule, message, kind, selective);
 }

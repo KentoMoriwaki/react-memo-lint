@@ -80,6 +80,12 @@ const selectiveFixes: Record<string, string> = {
     "自動修正案がない場合は、hook に渡す値を絞るか、計算を専用の hook に切り出してください。",
 };
 
+export const fixFirst =
+  "手で直す前に `npx oxlint --fix` を実行し、続けて `npx oxlint` で再検査してください。残った報告だけを手で直してください。";
+
+export const fixDroppedFirst =
+  fixFirst + "\n先に宣言を移すと、再計算の条件が広いまま報告が消えることがあります。";
+
 export function withRepair(rule: RepairRule, message: string, kind?: string, selective = false) {
   const fix = kind && ((selective && selectiveFixes[kind]) || fixes[kind]);
   // Start at the rule so the stage order and recheck instructions are visible.
@@ -89,5 +95,6 @@ export function withRepair(rule: RepairRule, message: string, kind?: string, sel
       ? "selective-memo.md"
       : "memo-lint.md#" + rule);
   const detail = fix ? message + "\n" + fix : message;
-  return `${detail}\n[手順 ${steps[rule]}] 修正前に読む → ${guide}`;
+  const action = selective && rule === "no-dropped-memoization" ? "詳しい手順" : "修正前に読む";
+  return `${detail}\n[手順 ${steps[rule]}] ${action} → ${guide}`;
 }
