@@ -351,7 +351,7 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
   ]
     .join("\n")
     .replaceAll("\n", "\r\n");
-  withProject({ [file]: source }, {}, (root) => {
+  withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
     const read = () => readFileSync(join(root, "src", file), "utf8");
     const before = runOxlint(root).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
     assert.equal(before.length, 2);
@@ -393,7 +393,7 @@ export function Card({a,b,c}) {
   const result = finish(item,b);
   return <div data-x={result} data-y={extra} data-z={data} />;
 }`;
-  withProject({ [file]: source }, {}, (root) => {
+  withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
     const lint = () => runOxlint(root).diagnostics;
     const steps = (reports) => reports.map((r) => r.message.match(/\[手順 ([\d.]+)\]/)?.[1]).sort();
     const reports = lint();
@@ -412,6 +412,7 @@ export function Card({a,b,c}) {
       join(root, "react-memo.config.json"),
       JSON.stringify({
         directories: ["src"],
+        manualMemoization: "forbid",
         contracts: { "lib#useData": { returns: "stable" } },
       }),
     );
@@ -438,7 +439,7 @@ test("Oxlint skips failed and dropped functions even when their rules are off", 
     .replace("data-y={extra}", "data-y={extra} data-files={finish(files,placed)}");
   const failed = good.replace("Card", "Failed").replace("const item", "a.x=1; const item");
   const prefix = imports + 'import {useState} from "react";\n' + dropped + "\n" + failed + "\n";
-  withProject({ [file]: prefix + good }, {}, (root) => {
+  withProject({ [file]: prefix + good }, { manualMemoization: "forbid" }, (root) => {
     const { diagnostics } = runOxlint(root);
     assert.ok(diagnostics.some((d) => d.rule === "no-dropped-memoization"));
     assert.ok(diagnostics.some((d) => d.rule === "no-bailout"));

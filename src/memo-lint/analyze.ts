@@ -1,5 +1,5 @@
 import type { Compilation } from "../compile.js";
-import type { Project } from "../project.js";
+import { defaultManualMemoization, type Project } from "../project.js";
 import babel from "@babel/core";
 import { explainDropped, parse } from "../inspect.js";
 import { suppressesReact } from "../suppression.js";
@@ -66,7 +66,7 @@ export function analyze(
       finding.rule,
       message,
       kind,
-      project?.manualMemoization === "selective",
+      (project?.manualMemoization ?? defaultManualMemoization) === "selective",
     );
   }
   return findings;

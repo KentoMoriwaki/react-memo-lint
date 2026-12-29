@@ -51,7 +51,7 @@ test("Vite checks actual client and SSR transforms, including dropped memoizatio
     );
     await assert.rejects(
       bundle(dropped, { ssr }),
-      /a\.tsx:3:3 \[react-memo\/no-dropped-memoization\][^]*files → return[^]*String\(\)[^]*\[手順 3\]/,
+      /a\.tsx:3:3 \[react-memo\/no-dropped-memoization\][^]*files → return[^]*\[手順 3\].*selective-memo\.md/,
     );
   }
 });

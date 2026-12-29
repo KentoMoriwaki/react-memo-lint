@@ -225,7 +225,7 @@ test("changing the value can free an intervening comparison without moving it", 
   }
 });
 
-test("a primitive declaration fixes both kinds of unfrozen values before moving or extracting", () => {
+test("primitive declarations still split guards but standalone analysis gives selective advice", () => {
   function panel(declarations) {
     const source = `import { useState } from "react";
       import { fmt, calc, read } from "./lib";
@@ -236,16 +236,13 @@ test("a primitive declaration fixes both kinds of unfrozen values before moving 
       }`;
     return analyzeSource("panel.tsx", source).functions[0];
   }
-  for (const [initial, fallback] of [
-    ["0", "hook の後に移して"],
-    ["read(key)", '"use memo"'],
-  ]) {
+  for (const initial of ["0", "read(key)"]) {
     const hook = `const [b] = useState(${initial});`;
     const before = panel(`const key = fmt(a); ${hook}`);
     assert.equal(before.dropped.length, 1);
     const { message } = before.dropped[0];
-    assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
-    assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+    assert.doesNotMatch(message, /String\(\)|Number\(\)|Boolean\(\)/);
+    assert.match(message, /selective-memo\.md/);
 
     for (const declaration of [
       "const key = String(fmt(a));",
@@ -280,7 +277,7 @@ test("extracting just one intermediate can introduce a dropped scope", () => {
   assert.deepEqual(dropped(value + "const key = fmt(a);"), []);
   const extracted = dropped(value + hook, helper);
   assert.equal(extracted.length, 1);
-  assert.match(extracted[0].message, /value.*useKey[^]*hook の後に移して/);
+  assert.match(extracted[0].message, /value.*useKey[^]*子コンポーネント/);
   assert.deepEqual(dropped(hook + value, helper), []);
 });
 

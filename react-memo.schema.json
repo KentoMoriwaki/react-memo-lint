@@ -11,9 +11,9 @@
       "$ref": "#/definitions/paths"
     },
     "manualMemoization": {
-      "description": "useMemo と useCallback を禁止するか、Compiler の出力に応じて使うか",
-      "enum": ["forbid", "selective"],
-      "default": "forbid"
+      "description": "selective は Compiler の出力に応じて useMemo と useCallback を許可し、forbid は両方を禁止する",
+      "enum": ["selective", "forbid"],
+      "default": "selective"
     },
     "tsconfig": {
       "description": "型情報の取得に使う tsconfig",

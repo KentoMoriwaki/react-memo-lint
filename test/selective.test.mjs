@@ -10,6 +10,7 @@ import { plan } from "../dist/selective/plan.js";
 import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
 
 const config = { manualMemoization: "selective" };
+const forbid = { manualMemoization: "forbid" };
 const file = "example.tsx";
 const proposal = (source) => plan(file, source, config);
 const analysis = (source) => analyzeSource(file, source).functions[0];
@@ -25,7 +26,11 @@ export function Panel({a}) {
   return <div>{result}</div>;
 }`;
 
-test("the project opts in without changing existing projects or the Compiler gates", () => {
+test("selective is the schema and preset default, with the same Compiler gates in forbid", () => {
+  const schema = JSON.parse(
+    readFileSync(new URL("../react-memo.schema.json", import.meta.url), "utf8"),
+  );
+  assert.equal(schema.properties.manualMemoization.default, "selective");
   for (const mode of [undefined, "forbid", "selective"]) {
     withProject({ [file]: lib }, { manualMemoization: mode }, (root) => {
       const { rules } = reactMemoLint({ root });
@@ -43,16 +48,42 @@ test("the project opts in without changing existing projects or the Compiler gat
         "preserve-manual-memoization",
         "use-memo",
       ])
-        assert.equal(rules["react-memo/" + name], mode === "selective" ? "error" : undefined);
-      assert.equal(
-        rules["react-memo/no-wide-memo-scope"],
-        mode === "selective" ? undefined : "error",
-      );
+        assert.equal(rules["react-memo/" + name], mode !== "forbid" ? "error" : undefined);
+      assert.equal(rules["react-memo/no-wide-memo-scope"], mode !== "forbid" ? undefined : "error");
     });
   }
   withProject({ [file]: lib }, { manualMemoization: "other" }, (root) =>
     assert.throws(() => reactMemoLint({ root }), /manualMemoization/),
   );
+});
+
+test("omission matches selective and the documented upgrade setting preserves forbid", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const upgrade = readme.split("### v0.6.1 から")[1].split("### ")[0];
+  const legacy = JSON.parse(upgrade.match(/```json\n([\s\S]*?)```/)[1]);
+  assert.equal(legacy.manualMemoization, "forbid");
+  const files = {
+    "move.tsx": panel("const key = make(a);"),
+    "input.tsx": panel("const key = make(a);", "read(key)"),
+  };
+  const ordered = (reports) => reports.sort((a, b) => a.file.localeCompare(b.file));
+  const defaults = ordered(oxlint(files));
+  assert.deepEqual(defaults, ordered(oxlint(files, config)));
+  assert.equal(defaults.length, 2);
+  for (const report of defaults) {
+    assert.match(report.message, /useMemo.*\[a\]/);
+    assert.doesNotMatch(report.message, /String\(\)/);
+  }
+  withProject(files, legacy, (root) => {
+    const reports = runOxlint(root, {}, true).diagnostics;
+    assert.equal(reports.length, 2);
+    for (const { file, message } of reports) {
+      assert.equal(readFileSync(join(root, "src", file), "utf8"), files[file]);
+      assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
+      const fallback = file === "input.tsx" ? '"use memo"' : "hook の後に移して";
+      assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+    }
+  });
 });
 
 test("rank an actual split guard ahead of a move and check the primitive alternative", () => {
@@ -157,7 +188,7 @@ test("guard against comment loss, shadowing, effects, impure calls and condition
   for (const source of sources) assert.equal(proposal(source), undefined, source);
 });
 
-test("one Oxlint fix handles additions and removals, then reaches a fixed point", () => {
+test("one default Oxlint fix handles additions and removals, then reaches a fixed point", () => {
   const source =
     panel("const key = make(a);").replace("{useState}", "{useMemo, useState}") +
     `
@@ -168,7 +199,7 @@ export function Other({a}) {
   const redundant =
     lib +
     'import {useCallback} from "react";export function View({a}){const y=useCallback(()=>{ make(a) },[a]);return <p>{y()}</p>}';
-  withProject({ [file]: source, "other.tsx": redundant }, config, (root) => {
+  withProject({ [file]: source, "other.tsx": redundant }, {}, (root) => {
     const read = () =>
       [file, "other.tsx"].map((name) => readFileSync(join(root, "src", name), "utf8"));
     const before = runOxlint(root).diagnostics;
@@ -331,8 +362,8 @@ test("a clean project can acquire an effect error that needs a human decision", 
   const source =
     lib +
     'import {useEffect as observe} from "react";export function View({a}){observe(()=>read(a),[]);return <p/>}';
-  assert.deepEqual(oxlint({ [file]: source }), []);
-  withProject({ [file]: source }, config, (root) => {
+  assert.deepEqual(oxlint({ [file]: source }, forbid), []);
+  withProject({ [file]: source }, {}, (root) => {
     runOxlint(root, {}, true);
     assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
     const diagnostics = runOxlint(root).diagnostics;
@@ -356,7 +387,7 @@ test("the documented onError example fixes both reports by removing the forward 
     "input.tsx": source,
     "across.tsx": source.replace("usePending(list.data)", "usePending()"),
   });
-  for (const mode of [config, {}]) {
+  for (const mode of [forbid, {}]) {
     const reports = oxlint(variants(before), mode);
     for (const name of ["input.tsx", "across.tsx"]) {
       const pair = reports.filter((r) => r.file === name).sort((a, b) => a.line - b.line);
@@ -393,5 +424,5 @@ test("a separate dropped scope on the same line keeps its own advice", () => {
   assert.equal(reports.filter((r) => r.message.includes("宣言前の参照")).length, 2);
   const unrelated = reports.find((r) => r.message.startsWith("`key`"));
   assert.doesNotMatch(unrelated.message, /宣言前の参照/);
-  assert.match(unrelated.message, /hook の後に移して/);
+  assert.match(unrelated.message, /selective-memo\.md/);
 });

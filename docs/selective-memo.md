@@ -4,27 +4,28 @@
 
 ## 設定と移行
 
-`react-memo.config.json` で選ぶ。既存の `directories` や `contracts` はそのまま使える。
+`react-memo.config.json` で `manualMemoization` を省略すると `selective` になる。v0.6.1 から更新した場合も同じ。次の設定だけで始められる。
 
 ```json
 {
-  "directories": ["src"],
-  "manualMemoization": "selective"
+  "directories": ["src"]
 }
 ```
 
+手動メモの禁止を続ける場合は、既存の設定に `"manualMemoization": "forbid"` を追加する。[更新手順](../README.md#v061-からの更新)と [禁止を続ける場合の直し方](memo-lint.md)を参照。
+
 アプリ・テスト・Storybook のすべてで、同じ入力を同梱の `reactCompiler()` に通すことが前提。Compiler を通さない実行環境では、手動メモを外すと参照や実行回数が変わり得る。設定は Compiler の変換オプションに影響しない。
 
-| 検査                                                           | `forbid`（省略時）                            | `selective`                                   |
+| 検査                                                           | `selective`（省略時）                         | `forbid`                                      |
 | -------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------- |
-| `no-manual-memoization`                                        | `useMemo`、`useCallback`、`React.memo` を禁止 | `React.memo` を禁止                           |
-| `no-dropped-memoization`                                       | エラー                                        | エラー。検証できた修正を提案                  |
-| `no-wide-memo-scope`                                           | エラー                                        | 無効                                          |
-| `no-redundant-memoization`                                     | 無効                                          | 生成 JS を保って外せる手動メモを報告          |
-| `memo-dependencies`、`preserve-manual-memoization`、`use-memo` | 無効                                          | エラー                                        |
-| `exhaustive-deps`                                              | 通常の検査                                    | 手動メモを除外し、Effect の依存漏れなどを検査 |
+| `no-manual-memoization`                                        | `React.memo` を禁止                           | `useMemo`、`useCallback`、`React.memo` を禁止 |
+| `no-dropped-memoization`                                       | エラー。検証できた修正を提案                  | エラー                                        |
+| `no-wide-memo-scope`                                           | 無効                                          | エラー                                        |
+| `no-redundant-memoization`                                     | 生成 JS を保って外せる手動メモを報告          | 無効                                          |
+| `memo-dependencies`、`preserve-manual-memoization`、`use-memo` | エラー                                        | 無効                                          |
+| `exhaustive-deps`                                              | 手動メモを除外し、Effect の依存漏れなどを検査 | 通常の検査                                    |
 
-どちらも `no-bailout`、`require-compilation`、opt-out と抑制の禁止を維持する。禁止運用を続ける場合は `forbid` を明示できる。手動メモや依存のルールを個別に上書きしている場合は、プリセットと競合しないか確認する。別プラグインで通常の `exhaustive-deps` を重ねると、Compiler が保持するオブジェクトにも手動メモを求めることがある。
+どちらも `no-bailout`、`require-compilation`、opt-out と抑制の禁止を維持する。手動メモや依存のルールを個別に上書きしている場合は、プリセットと競合しないか確認する。別プラグインで通常の `exhaustive-deps` を重ねると、Compiler が保持するオブジェクトにも手動メモを求めることがある。
 
 `useEffect`、`useLayoutEffect`、`useInsertionEffect`、`useImperativeHandle` は依存を検査する。独自の Effect 用 hook は Oxlint の `react-memo/exhaustive-deps` の `additionalHooks` で登録する。
 
