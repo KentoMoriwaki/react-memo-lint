@@ -117,14 +117,17 @@ function memoRule(rule: string): CreateRule {
     create(context) {
       return {
         Program(node) {
+          let offered = false;
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
             const repair = rule === "no-dropped-memoization" ? repairPlan(context) : undefined;
             const edit = repair?.edit;
             const primary =
+              !offered &&
               edit?.kind === "restore" &&
               edit.loc.line === finding.loc?.line &&
               edit.loc.column === finding.loc.column;
+            if (primary) offered = true;
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,

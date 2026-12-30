@@ -1,4 +1,4 @@
-import type { NodePath } from "@babel/traverse";
+import type { Binding, NodePath } from "@babel/traverse";
 import { hookName } from "../ast.js";
 import { types as t } from "@babel/core";
 import { candidates, conditions, rewrite, type Observed } from "../memo-scope/check.js";
@@ -70,6 +70,56 @@ interface Option {
   edits: Edit[];
   label: string;
   hook?: string;
+  fields?: Map<string, string>;
+}
+
+// Caching a builder's initial value would reuse the previous render's
+// accumulated contents. Follow local aliases, including property accesses.
+function mutated(binding: Binding, seen = new Set<Binding>()): boolean {
+  if (seen.has(binding)) return false;
+  seen.add(binding);
+  return binding.referencePaths.some((ref) => {
+    let value = ref;
+    for (;;) {
+      const p = value.parentPath;
+      if (!p) return false;
+      if (p.isVariableDeclarator() && p.node.init === value.node && t.isIdentifier(p.node.id)) {
+        const alias = p.scope.getBinding(p.node.id.name);
+        return !!alias && mutated(alias, seen);
+      }
+      if (
+        (p.isMemberExpression() || p.isOptionalMemberExpression()) &&
+        p.node.object === value.node
+      ) {
+        const key = p.node.property;
+        const method =
+          !p.node.computed && t.isIdentifier(key)
+            ? key.name
+            : t.isStringLiteral(key)
+              ? key.value
+              : "";
+        if (
+          (p.parentPath.isCallExpression() || p.parentPath.isOptionalCallExpression()) &&
+          p.parentPath.node.callee === p.node &&
+          /^(push|pop|shift|unshift|sort|reverse|splice|fill|copyWithin|add|delete|set|clear)$/.test(
+            method,
+          )
+        )
+          return true;
+      } else if (
+        !p.isTSAsExpression() &&
+        !p.isTSNonNullExpression() &&
+        !p.isTSSatisfiesExpression()
+      ) {
+        return (
+          p.isAssignmentExpression({ left: value.node }) ||
+          p.isUpdateExpression() ||
+          p.isUnaryExpression({ operator: "delete" })
+        );
+      }
+      value = p;
+    }
+  });
 }
 
 // Only wrap unconditional, single const initializers. Both hook arguments
@@ -77,7 +127,7 @@ interface Option {
 function wrap(
   file: string,
   source: string,
-  { fn }: Observed,
+  { fn, name: owner }: Observed,
   target: Statement,
   mode: Project["manualMemoization"],
 ): Option | undefined {
@@ -103,13 +153,18 @@ function wrap(
     return;
   for (const name of target.names) {
     const binding = fn.scope.getBinding(name);
-    if (!binding || binding.referencePaths.some((p) => p.node.start! < target.end)) return;
+    if (
+      !binding ||
+      mutated(binding) ||
+      binding.referencePaths.some((p) => p.node.start! < target.end)
+    )
+      return;
   }
   for (const name of target.reads) {
     const b = fn.scope.getBinding(name);
     if (!b?.constant || b.identifier.start! >= target.start) return;
   }
-  if (mode === "forbid") return extract(file, source, fn, target);
+  if (mode === "forbid") return extract(file, source, fn, target, owner);
   const hook = t.isFunction(init) ? "useCallback" : "useMemo";
   const use = hookReference(fn, hook, source);
   if (!use) return;
@@ -184,16 +239,27 @@ export function observe(
 
 // A custom hook call is not itself guarded. Project the observed cache of
 // its return onto the caller's declaration before expanding dependencies.
-// Parameter names and arguments correspond one-to-one by construction.
+// Map projected parameters back to the property read at the call site.
 export function withHookResult(
   caller: Observed,
   name: string,
   hook: Observed,
+  fields?: Map<string, string>,
 ): Observed | undefined {
   const id = caller.fn.scope.getBinding(name)?.identifier;
   const returns = hook.rows.filter((row) => row.name === "return");
   if (!id || returns.length !== 1) return;
-  return { ...caller, rows: [...caller.rows, { ...returns[0], name, start: id.start! }] };
+  const deps = returns[0].deps
+    .map((dep) => dep.replace(/^[^?.\[]+/, (key) => fields?.get(key) ?? key))
+    .sort();
+  const names = caller.st.find((s) => s.names.includes(name))!.names;
+  const projected = names.map((n) => ({
+    ...returns[0],
+    deps,
+    name: n,
+    start: caller.fn.scope.getBinding(n)!.identifier.start!,
+  }));
+  return { ...caller, rows: [...caller.rows, ...projected] };
 }
 
 // Track the same top-level bindings even if the generated guard IDs,

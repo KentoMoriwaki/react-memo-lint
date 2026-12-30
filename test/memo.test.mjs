@@ -337,7 +337,7 @@ test("keep what each hook reads and move independent calculations together", () 
   assert.equal(mixed.length, 3);
   assert.match(mixed[0].message, /hook `useEffect`（L\d+）の引数.*`one` を参照/);
   assert.match(mixed[1].message, /hook `useState`（L\d+）の引数.*`two` を参照/);
-  assert.match(mixed[0].message, /"use memo".*useOne\(a\)[^]*useTwo\(b\)/);
+  assert.match(mixed[0].message, /"use memo".*usePanelOne\(a\)[^]*usePanelTwo\(b\)/);
   assert.match(mixed[2].message, /`three` への依存は確認できません/);
   assert.ok(mixed.every((d) => d.message.includes("--fix")));
 });

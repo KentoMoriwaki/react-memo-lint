@@ -8,6 +8,18 @@ import { removals } from "./remove.js";
 import { typeChecks } from "./extract.js";
 import { withHookResult, guards, noWider, observe, preserves, proposals } from "./restore.js";
 
+// Extraction moves comments inside the initializer with it. All other
+// comments, including those on the declaration, must stay in order.
+function commentsOf(ast: ReturnType<typeof parse>, moved?: Edit) {
+  const comments = ast.comments ?? [];
+  const inside = (c: (typeof comments)[number]) =>
+    !!moved && c.start! >= moved.start && c.end! <= moved.end;
+  const ordered = moved
+    ? [...comments.filter((c) => !inside(c)), ...comments.filter(inside)]
+    : comments;
+  return JSON.stringify(ordered.map((c) => [c.type, c.value]));
+}
+
 function state(
   file: string,
   source: string,
@@ -19,7 +31,7 @@ function state(
   const ast = parse(file, source);
   const findings = initial ?? analyze(file, source, compilation, project, { trial: ast });
   const drops = findings.filter((f) => f.rule === "no-dropped-memoization");
-  const comments = JSON.stringify(ast.comments?.map((c) => [c.type, c.value]));
+  const comments = commentsOf(ast);
   const diagnostics = lintSource(file, source);
   const issues = [
     ...findings.map((f) => [f.rule, f.function, f.kind, f.facts?.value?.name].join("/")),
@@ -49,7 +61,7 @@ function trial(current: State, edits: Edit[], removing: boolean, hook?: string) 
     if (
       extra?.kind !== "CompileSuccess" ||
       extra.fnName !== hook ||
-      !text.startsWith("function " + hook + "(", extra.fnLoc.start.index)
+      !text.startsWith("function " + hook, extra.fnLoc.start.index)
     )
       return;
   }
@@ -68,7 +80,7 @@ function trial(current: State, edits: Edit[], removing: boolean, hook?: string) 
   }
   const next = state(file, text, project, result);
   if (
-    current.comments !== next.comments ||
+    (hook ? commentsOf(current.ast, edits[0]) : current.comments) !== next.comments ||
     (!removing && next.drops.length >= current.drops.length)
   )
     return;
@@ -155,7 +167,7 @@ function restore(current: State, tips?: Guidance) {
           next.ast,
         );
         if (!hook) continue;
-        after = withHookResult(after, name, hook);
+        after = withHookResult(after, name, hook, option.fields);
         if (!after) continue;
       }
       const rows = guards(after, name === "return");
@@ -206,9 +218,12 @@ function remove(current: State) {
       e.kind === "CompileSuccess" ? [e.fnLoc.start.index] : [],
     ),
   );
-  for (const { edits, label, loc } of removals(current.ast, current.source, compiled)) {
+  for (const { edits, label, loc, typed } of removals(current.ast, current.source, compiled)) {
     const next = trial(current, edits, true);
-    if (next) return { next, loc, label };
+    // Moving a type argument onto the declaration can trigger excess
+    // property checks which did not apply to the factory return value.
+    if (next && (!typed || typeChecks(current.file, current.source, next.source)))
+      return { next, loc, label };
   }
 }
 

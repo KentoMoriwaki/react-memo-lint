@@ -114,7 +114,7 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 ### v0.7.0 からの変更
 
-設定変更は不要。`forbid` でもメモ化の消失を `--fix` で直せる。別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。[両設定の検査内容](docs/selective-memo.md#設定と移行)も参照。
+設定変更は不要。同じプリセットを使い、旧版で報告が 0 件なら、`selective` に新しい検査はない。`forbid` は別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。消失の `--fix` は両方で使える。[公開アプリでの比較](docs/repair-comparison.md)と[両設定の検査内容](docs/selective-memo.md#設定と移行)も参照。
 
 [`no-wide-memo-scope`](docs/memo-scope.md) は両設定で既定無効。遅いと分かった箇所を調べるときに明示的に有効にできる。報告が 0 件なら通常の修正は終了する。
 

@@ -80,7 +80,7 @@ test("the same drops are fixed with narrow caches in both modes", () => {
     );
     for (const { message } of reports) {
       assert.match(message, fixFirst);
-      assert.match(message, /"use memo".*useKey\(a\).*\[a\]/);
+      assert.match(message, /"use memo".*usePanelKey\(a\).*\[a\]/);
       assert.doesNotMatch(message, /useMemo|String\(\)/);
     }
     const read = () =>
@@ -88,7 +88,7 @@ test("the same drops are fixed with narrow caches in both modes", () => {
     runOxlint(root, {}, true);
     const fixed = read();
     for (const source of fixed) {
-      assert.match(source, /const key = useKey\(a\)/);
+      assert.match(source, /const key = usePanelKey\(a\)/);
       assert.doesNotMatch(source, /useMemo|useCallback/);
       const [panel, hook] = analyzeSource(file, source).functions;
       assert.deepEqual(panel.dropped, []);
@@ -215,7 +215,7 @@ export function Row({item}) {
     .replace("Row({item})", "Row({item}: {item:{id:string}})")
     .replace("const ref =", "const ref: {current:boolean|null} =");
   const extracted = plan(file, typed, forbid);
-  assert.match(extracted.source, /select = useSelect\(ref, item\)/);
+  assert.match(extracted.source, /select = useRowSelect\(ref, item\)/);
   assert.match(
     extracted.source,
     /return \(i:number\) => \{ref.current=true; act\(notify\(item.id,i\)\)\}/,
@@ -400,7 +400,7 @@ export function List({rows,category,q}){
     "category,q}: {rows: {category:string; name:string; id:number}[]; category:string; q:string})",
   );
   const extracted = plan(file, typed, forbid);
-  assert.match(extracted.message, /visible.*useVisible\(items, q\).*\[items, q\]/);
+  assert.match(extracted.message, /visible.*useListVisible\(items, q\).*\[items, q\]/);
   for (const name of ["items", "ids"])
     assert.deepEqual(deps(extracted.source, name), deps(edit.source, name));
   assert.equal(plan(file, extracted.source, forbid), undefined);
@@ -567,7 +567,7 @@ test("forbid fixes multiple drops and safe removals, avoiding collisions and pre
       .replace("Panel({a})", "Panel({a}: {a: string})")
       .replace("{useState}", "{useMemo, useState}") +
     `
-const useKey = 1;
+const usePanelKey = 1;
 export function Another({a}: {a: number}) {
   const key = make(a);
   const [b] = useState(0);
@@ -604,8 +604,8 @@ export function Last({a}: {a: number}) {
       assert.match(removal[0].message, fixFirst);
       runOxlint(root, {}, true);
       const fixed = read(file);
-      assert.match(fixed, /function useKey2\(a: string\)/);
-      assert.match(fixed, /function useKey3\(a: number\)/);
+      assert.match(fixed, /function usePanelKey2\(a: string\)/);
+      assert.match(fixed, /function useAnotherKey\(a: number\)/);
       assert.doesNotMatch(fixed, /(?<!\r)\n|useMemo|useCallback/);
       assert.doesNotMatch(read("remove.tsx"), /useCache|useMemo/);
       assert.equal(read("keep.tsx"), remaining);
@@ -642,7 +642,150 @@ test("forbid leaves unsafe extractions for manual repair", () => {
     assert.equal(readFileSync(join(root, "src", file), "utf8"), localType);
     const [report] = runOxlint(root).diagnostics;
     assert.equal(report.rule, "no-dropped-memoization");
-    assert.match(report.message, /"use memo".*useKey.*型エラー/);
+    assert.match(report.message, /"use memo".*usePanelKey.*型エラー/);
     assert.doesNotMatch(report.message, /--fix|useMemo|useCallback/);
   });
+});
+
+test("compare a list by the already-read field in both modes, without capturing a local", () => {
+  const src = `import {useSortable, calc, columnId} from "./lib";
+export function BoardColumn({column, allTasks}: {column:{id:string},allTasks:{columnId:string, id:string}[]}) {
+  const tasks = allTasks.filter(task => task.columnId === column.id);
+  const tasksIds = tasks.map(task => task.id);
+  const sort = useSortable({id:column.id,column});
+  return <div>{calc(sort, tasks, tasksIds)}</div>
+}`;
+  const manual = proposal(src).source;
+  assert.deepEqual(deps(manual, "tasks"), ["allTasks", "column.id"]);
+  const fix = plan(file, src, forbid);
+  assert.match(fix.message, /useBoardColumnTasks\(allTasks, column.id\).*\[allTasks, column.id\]/);
+  assert.match(fix.source, /task.columnId === columnId2/);
+  const hook = analyzeSource(file, fix.source).functions[1];
+  assert.deepEqual(hook.computations.find((c) => c.name === "return").deps, [
+    "allTasks",
+    "columnId2",
+  ]);
+  assert.equal(plan(file, fix.source, forbid), undefined);
+  for (const unsafe of [
+    src.replace("id:column.id,", ""),
+    src.replace("id:column.id,", "id:allTasks.length && column.id,"),
+    src.replace("column:{id:string}", "column:{get id():string}"),
+    src
+      .replaceAll("column.id", "column.current")
+      .replace("column:{id:string}", "column:{current:string}"),
+  ]) {
+    assert.doesNotMatch(
+      plan(file, unsafe, forbid)?.source ?? "",
+      /useBoardColumnTasks\(allTasks, column\./,
+    );
+  }
+});
+
+test("a hook keeps its owner, return type and inner comments when extracted", () => {
+  const src =
+    lib +
+    `import {useState} from 'react';
+export function usePanel(a:string) {
+  const key:string = make(/* note */ a);
+  // next
+  const [b] = useState(read(key));
+  return calc(key,b);
+}`;
+  const fixed = plan(file, src, forbid).source;
+  assert.match(fixed, /usePanelKey\(a\);\n  \/\/ next/);
+  assert.match(fixed, /function usePanelKey\(a: string\):string/);
+  assert.match(fixed, /return make\(\/\* note \*\/ a\)/);
+  assert.equal(plan(file, fixed, forbid), undefined);
+});
+
+test("moving a memo type argument must not introduce excess property errors", () => {
+  const src = `import {useMemo} from "react";
+type Scope={id:number};
+export function Panel({a}:{a:number}) {const y=useMemo<Scope>(()=>({id:a,extra:1}), [a]);return <p>{y.id}</p>}`;
+  for (const mode of [config, forbid]) {
+    assert.equal(plan(file, src, mode), undefined);
+    assert.match(plan(file, src.replace(",extra:1", ""), mode).source, /const y: Scope=/);
+  }
+});
+
+test("an omitted insertion effect dependency is diagnosed in either preset", () => {
+  const source =
+    lib +
+    'import {useInsertionEffect} from "react";export function Panel({a}){useInsertionEffect(()=>read(a),[]);return <div/>}';
+  for (const mode of [config, forbid]) {
+    const reports = oxlint({ [file]: source }, mode);
+    assert.deepEqual(
+      reports.map((r) => r.rule),
+      ["exhaustive-deps"],
+    );
+    assert.match(reports[0].message, /'a'/);
+  }
+});
+
+test("do not cache an array that accumulates entries across hooks", () => {
+  const src = `import {useX} from "./lib";
+export function useList(x:number){
+  const items:number[]=[];
+  items.push(x);
+  const b=useX();
+  if (b) items.push(b);
+  return {items,b};
+}`;
+  assert.equal(analysis(src).dropped.length, 1);
+  for (const mode of [config, forbid]) {
+    assert.equal(plan(file, src, mode), undefined);
+    const alias = src
+      .replace("items.push(x);", "const more=items;more.push(x);")
+      .replace("items.push(b)", "more.push(b)");
+    assert.equal(plan(file, alias, mode), undefined);
+  }
+});
+
+test("extract a ref callback without reading current at the hook call", () => {
+  const src = `import {useRef} from "react";
+import {useX,read,labelMenuGroups,onClick} from "./lib";
+export function Board({label}:{label:{id:string}}) {
+  const refocus:{current:boolean}=useRef(false);
+  const move = (to:number) => {refocus.current=true;read(label.id,to)};
+  const k=useX({move});
+  const pinned=useX(label.id);
+  const groups=labelMenuGroups(label,{move,pin:{checked:pinned,toggle:()=>onClick(!pinned)}});
+  return <Menu groups={groups} onKeyDown={k}/>
+}`;
+  const edit = plan(file, src, forbid);
+  assert.match(edit.message, /useBoardMove\(refocus, label\).*\[label.id, refocus\]/);
+  assert.match(edit.source, /const move = useBoardMove\(refocus, label\)/);
+  assert.match(edit.source, /refocusRef.current=true/);
+  assert.equal(plan(file, edit.source, forbid), undefined);
+});
+
+test("multiple drops at one destructuring share a single verified hook edit", () => {
+  const src = `import {useState} from "react";import {metrics,calc} from "./lib";
+export function Timeline({a}:{a:number}){
+  const {row:px,mid}=metrics(a);
+  const [b]=useState(0);
+  const result=calc(px,mid,b);
+  return <div>{result}</div>
+}`;
+  withProject({ [file]: src }, forbid, (root) => {
+    const reports = runOxlint(root).diagnostics;
+    assert.equal(reports.length, 2);
+    assert.equal(reports.filter((d) => d.message.includes("このファイルの自動修正内容")).length, 1);
+    runOxlint(root, {}, true);
+    const fixed = readFileSync(join(root, "src", file), "utf8");
+    assert.match(fixed, /const \{row:px,mid\}=useTimelineMetrics\(a\)/);
+    assert.equal(fixed.match(/metrics\(a\)/g).length, 1);
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+  });
+});
+
+test("keep the enclosing generic constraint and the caller's type argument", () => {
+  const src = panel("const key = make(a.id);").replace(
+    "Panel({a})",
+    "Panel<V extends {id:string}>({a}:{a:V})",
+  );
+  const edit = plan(file, src, forbid);
+  assert.match(edit.source, /const key = usePanelKey<V>\(a\)/);
+  assert.match(edit.source, /function usePanelKey<V extends \{id:string\}>\(a: V\)/);
+  assert.equal(plan(file, edit.source, forbid), undefined);
 });
