@@ -106,13 +106,17 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
 
-**Effect の依存配列には、レンダー中に計算した値をそのまま書ける。** `selective` と `forbid` のどちらでも、依存漏れは公式の `exhaustive-deps`、メモ化の消失は `no-dropped-memoization` が検査する。[キャッシュの条件が広いだけで Effect が余計に動く場合](docs/selective-memo.md#effect-の依存配列)は既定で報告しない。
+**Effect の中で計算し、元の値を依存配列に書く。** 両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) が既定のエラー。レンダー中に計算した参照を直接依存にすると、表示処理の変更で同期まで繰り返されることがある。真偽値・数値・文字列の計算結果は外に残せる。参照を文字列にして Effect 内で復元する書き方は禁止。[ほかでも同じ参照を使う場合の直し方](docs/selective-memo.md#effect-の依存配列)も参照。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### Effect の依存を検査する版への更新
+
+追加設定は不要。両プリセットで Oxlint の報告が増えることがある。`npx oxlint --fix` の後で `npx oxlint` を実行し、残った箇所を[手順 4.3](docs/memo-lint.md#no-effect-derived-dependencies)に沿って直す。Vite での検査対象に変更はない。
 
 ### v0.7.0 から v0.8.0 への更新
 

@@ -38,6 +38,7 @@ test("selective is the schema and preset default, with the same Compiler gates i
       const { rules } = reactMemoLint({ root });
       for (const name of [
         "no-bailout",
+        "no-effect-derived-dependencies",
         "no-dropped-memoization",
         "require-compilation",
         "exhaustive-deps",
@@ -489,7 +490,7 @@ test("split an unconditional hook from a fallback, preserving evaluation order",
     assert.equal(proposal(body(expr)), undefined);
 });
 
-test("both presets accept render results in Effect dependencies and still require every input", () => {
+test("both presets allow primitive results and still require every input", () => {
   const source =
     lib +
     `import {useEffect, useLayoutEffect, useInsertionEffect as observe} from "react";
@@ -504,7 +505,10 @@ export function Panel({id, total}) {
   return <p>{label}</p>;
 }`;
   for (const preset of [config, forbid]) {
-    assert.deepEqual(oxlint({ [file]: source }, preset), []);
+    assert.deepEqual(
+      oxlint({ [file]: source }, preset).map((r) => r.rule),
+      ["no-effect-derived-dependencies"],
+    );
     const missing = source.replace("[options, visible]", "[visible]");
     const reports = oxlint({ [file]: missing }, preset);
     assert.deepEqual(
@@ -515,7 +519,7 @@ export function Panel({id, total}) {
   }
 });
 
-test("both presets report dropped memoization but allow a wide cache for an Effect input", () => {
+test("both presets check Effect inputs independently of wide or dropped caches", () => {
   const source =
     lib +
     `import {useEffect} from "react";
@@ -531,15 +535,20 @@ export function View({a,b}) {
     .replace("View({a,b})", "View({a})")
     .replace("const result", "const [b] = useState(0); const result");
   for (const preset of [config, forbid]) {
-    assert.deepEqual(oxlint({ [file]: source }, preset), []);
     assert.deepEqual(
-      oxlint({ [file]: dropped }, preset).map((r) => r.rule),
-      ["no-dropped-memoization"],
+      oxlint({ [file]: source }, preset).map((r) => r.rule),
+      ["no-effect-derived-dependencies"],
+    );
+    assert.deepEqual(
+      oxlint({ [file]: dropped }, preset)
+        .map((r) => r.rule)
+        .sort(),
+      ["no-dropped-memoization", "no-effect-derived-dependencies"],
     );
   }
 });
 
-test("both presets remove a redundant memo used by an Effect without changing its dependencies", () => {
+test("do not remove the Effect boundary even for identical generated JS", () => {
   const source =
     lib +
     `import React from "react";
@@ -553,8 +562,11 @@ export function View({a}) {
   for (const preset of [config, forbid]) {
     withProject({ [file]: source }, preset, (root) => {
       runOxlint(root, {}, true);
-      assert.equal(readFileSync(join(root, "src", file), "utf8"), expected);
-      assert.deepEqual(runOxlint(root).diagnostics, []);
+      assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
+      assert.deepEqual(
+        runOxlint(root).diagnostics.map((d) => d.rule),
+        preset === forbid ? ["no-manual-memoization"] : [],
+      );
     });
   }
 });

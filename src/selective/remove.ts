@@ -1,11 +1,89 @@
 import { resolve } from "node:path";
 import { withTrialProgram } from "../types.js";
 import { traverse, types as t } from "@babel/core";
-import type { NodePath } from "@babel/traverse";
+import type { Binding, NodePath } from "@babel/traverse";
 import type { Position } from "../compile.js";
-import { api, type Edit } from "./edits.js";
+import { api, reactImport, type Edit } from "./edits.js";
 
 type Call = NodePath<t.CallExpression>;
+
+// Effect aliases must keep the same protections as the original import.
+// Only follow const bindings, never evaluate an arbitrary callee.
+function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
+  if (seen.has(path.node)) return;
+  seen.add(path.node);
+  if (
+    path.isTSAsExpression() ||
+    path.isTSTypeAssertion() ||
+    path.isTSSatisfiesExpression() ||
+    path.isTSNonNullExpression()
+  )
+    return effectName(path.get("expression") as NodePath, seen);
+  if (path.isMemberExpression() && effectName(path.get("object") as NodePath, seen) === "*") {
+    const p = path.node.property;
+    if (!path.node.computed && t.isIdentifier(p)) return p.name;
+    if (t.isStringLiteral(p)) return p.value;
+  }
+  if (!path.isIdentifier()) return;
+  const binding = path.scope.getBinding(path.node.name);
+  if (!binding) return path.node.name;
+  const decl = binding.path;
+  if (!decl.isVariableDeclarator() || binding.kind !== "const") return reactImport(decl);
+  const init = decl.get("init");
+  if (!init.node) return;
+  const name = effectName(init as NodePath, seen);
+  if (t.isIdentifier(decl.node.id)) return name;
+  if (name === "*" && t.isObjectPattern(decl.node.id)) {
+    for (const prop of decl.node.id.properties) {
+      if (t.isObjectProperty(prop) && t.isIdentifier(prop.value, { name: path.node.name })) {
+        if (!prop.computed && t.isIdentifier(prop.key)) return prop.key.name;
+        if (t.isStringLiteral(prop.key)) return prop.key.value;
+      }
+    }
+  }
+}
+
+// A memo can be the stable hook result required by no-effect-derived-dependencies.
+// Keep it through const aliases and projections too. A generated JS comparison
+// alone cannot detect this source-level constraint.
+function effectInputs(ast: t.File) {
+  const protectedBindings = new Set<Binding>();
+  function protect(path: NodePath<t.Node | null | undefined>) {
+    if (path.isLogicalExpression({ operator: "??" }) && t.isNullLiteral(path.node.right))
+      return protect(path.get("left"));
+    if (path.isMemberExpression() || path.isOptionalMemberExpression())
+      return protect(path.get("object") as NodePath);
+    if (
+      path.isTSAsExpression() ||
+      path.isTSTypeAssertion() ||
+      path.isTSNonNullExpression() ||
+      path.isTSSatisfiesExpression()
+    )
+      return protect(path.get("expression") as NodePath);
+    if (!path.isIdentifier()) return;
+    const binding = path.scope.getBinding(path.node.name);
+    if (!binding || protectedBindings.has(binding)) return;
+    protectedBindings.add(binding);
+    if (binding.path.isVariableDeclarator()) protect(binding.path.get("init"));
+  }
+  traverse(ast, {
+    CallExpression(p) {
+      if (p.node.arguments.length < 2) return;
+      const name = effectName(p.get("callee") as NodePath) ?? "";
+      if (!/^use(Effect|LayoutEffect|InsertionEffect)$/.test(name)) return;
+      let deps: NodePath | undefined = p.get("arguments")[1];
+      while (
+        deps?.isTSAsExpression() ||
+        deps?.isTSTypeAssertion() ||
+        deps?.isTSSatisfiesExpression() ||
+        deps?.isTSNonNullExpression()
+      )
+        deps = deps.get("expression") as NodePath;
+      if (deps?.isArrayExpression()) for (const element of deps.get("elements")) protect(element);
+    },
+  });
+  return protectedBindings;
+}
 
 function unusedImport(source: string, call: Call): Edit | undefined {
   const id = call.node.callee;
@@ -31,7 +109,7 @@ function unusedImport(source: string, call: Call): Edit | undefined {
   return { start, end, text: "" };
 }
 
-function unwrap(source: string, call: Call, hook: string) {
+function unwrap(source: string, call: Call, hook: string, keep: Set<Binding>) {
   const node = call.node;
   const [fn, deps] = node.arguments;
   if (
@@ -44,6 +122,13 @@ function unwrap(source: string, call: Call, hook: string) {
   const parent = call.parentPath;
   const decl = parent.isVariableDeclarator() && parent.node.init === node ? parent.node : undefined;
   if (!decl && !parent.isReturnStatement() && !parent.isArrowFunctionExpression()) return;
+  if (
+    decl &&
+    Object.keys(t.getBindingIdentifiers(decl.id)).some((name) =>
+      keep.has(call.scope.getBinding(name)!),
+    )
+  )
+    return;
   const slice = (n: t.Node) => source.slice(n.start!, n.end!);
   const edits: Edit[] = [];
   const types = node.typeParameters;
@@ -77,6 +162,7 @@ function unwrap(source: string, call: Call, hook: string) {
 }
 
 export function removals(ast: t.File, source: string, compiled: Set<number>) {
+  const keep = effectInputs(ast);
   const proposals: { edits: Edit[]; label: string; loc: Position; typed: boolean }[] = [];
   traverse(ast, {
     CallExpression(call) {
@@ -84,7 +170,7 @@ export function removals(ast: t.File, source: string, compiled: Set<number>) {
       if (hook !== "useMemo" && hook !== "useCallback") return;
       const fn = call.getFunctionParent();
       if (!fn || !compiled.has(fn.node.start!)) return;
-      const edits = unwrap(source, call, hook);
+      const edits = unwrap(source, call, hook, keep);
       if (edits)
         proposals.push({
           edits,

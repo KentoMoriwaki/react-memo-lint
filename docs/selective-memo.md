@@ -43,32 +43,47 @@ npx oxlint
 
 アプリ・テスト・Storybook のすべてで、同じ入力を同梱の `reactCompiler()` に通すことが前提。Compiler を通さない実行環境では、手動メモを外すと参照や実行回数が変わり得る。設定は Compiler の変換オプションに影響しない。
 
-| 検査                                                           | `selective`                             | `forbid`                                         |
-| -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
-| `no-dropped-memoization`                                       | エラー。検証できた案を自動修正          | エラー。専用の hook が必要なら報告を残す         |
-| [`no-wide-memo-scope`](memo-scope.md)                          | 既定無効                                | 同左                                             |
-| `exhaustive-deps`                                              | Effect などの依存を検査。手動メモは除外 | 同左                                             |
-| `no-manual-memoization`                                        | `React.memo` を禁止                     | `React.memo` と `useMemo` / `useCallback` を禁止 |
-| 生成 JS が変わらず安全に外せる手動メモ                         | `no-redundant-memoization` で削除       | 禁止の報告で削除。重複報告しない                 |
-| `memo-dependencies`、`preserve-manual-memoization`、`use-memo` | 残す手動メモの依存や使い方を検査        | 禁止するので無効                                 |
+| 検査                                                                            | `selective`                             | `forbid`                                         |
+| ------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
+| `no-dropped-memoization`                                                        | エラー。検証できた案を自動修正          | エラー。専用の hook が必要なら報告を残す         |
+| [`no-wide-memo-scope`](memo-scope.md)                                           | 既定無効                                | 同左                                             |
+| [`no-effect-derived-dependencies`](memo-lint.md#no-effect-derived-dependencies) | Effect 内で計算。共有時は手動メモも可   | Effect 内で計算。共有時は custom hook            |
+| `exhaustive-deps`                                                               | Effect などの依存を検査。手動メモは除外 | 同左                                             |
+| `no-manual-memoization`                                                         | `React.memo` を禁止                     | `React.memo` と `useMemo` / `useCallback` を禁止 |
+| 生成 JS が変わらず安全に外せる手動メモ                                          | `no-redundant-memoization` で削除       | 禁止の報告で削除。重複報告しない                 |
+| `memo-dependencies`、`preserve-manual-memoization`、`use-memo`                  | 残す手動メモの依存や使い方を検査        | 禁止するので無効                                 |
 
 どちらも `no-bailout`、`require-compilation`、opt-out と抑制の禁止を維持する。手動メモや依存のルールを個別に上書きしている場合は、プリセットと競合しないか確認する。別プラグインで通常の `exhaustive-deps` を重ねると、Compiler が保持するオブジェクトにも手動メモを求めることがある。
 
 ### Effect の依存配列
 
-両設定とも、レンダー中に計算したオブジェクト、文字列、数値、真偽値をそのまま依存配列に書ける。
+まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。表示やほかの処理でも**同じ参照**が必要なときは、その計算の入力を明確にする。
+
+**`selective`** では次のように書ける。
 
 ```tsx
-const options = { id };
-const visible = count > 0;
-useEffect(() => {
-  sync(options, visible);
-}, [options, visible]);
+const ids = useMemo(() => items.map((item) => item.id), [items]);
 ```
 
-React は依存配列の各要素を `Object.is` で比較する。`options` は参照が変わると、`visible` は真偽が変わると Effect が再実行される。依存に使うために計算を Effect の中に移したり、`useMemo` で包んだり、別の hook に分けたりする必要はない。
+**`forbid`** では、例えば次の hook をモジュール直下に置き、コンポーネント内で `const ids = useProductIds(items);` とする。
 
-メモ化の消失は [`no-dropped-memoization`](memo-lint.md#no-dropped-memoization) が検査する。キャッシュの条件が広いために参照が変わり、Effect が余計に動く場合も、条件の広さだけでは既定で報告しない。hook が毎回新しい参照を返すと分かっている場合は、ほかの hook 入力と同じく [`no-unstable-hook-input`](memo-lint.md#no-unstable-hook-input) が検査する。
+```tsx
+function useProductIds(items: { id: number }[]) {
+  "use memo";
+  return items.map((item) => item.id);
+}
+```
+
+どちらでも以下のように使う。`ids` をほかで使わなくなったら、取得用の計算を Effect 内に移せる。
+
+```tsx
+const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
+useEffect(() => {
+  load(ids).then(setPrices);
+}, [ids, load]);
+```
+
+`no-effect-derived-dependencies` は React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` に適用する。依存配列の要素が真偽値・数値・文字列ならその計算を外に残せる。比較用に文字列化して中で復元する方法は使わない。
 
 `react-memo/exhaustive-deps` は公式の `exhaustive-deps` で依存漏れを検査する。Compiler が参照を再利用できるため、レンダー中にオブジェクトなどを作る構文だけから毎回依存が変わると判断する診断は除く。
 
@@ -145,13 +160,13 @@ return <div>{result}</div>;
 
 両設定で同じ削除を試す。外せなかった場合、`selective` なら依存と使い方が正しい手動メモを残せる。`forbid` では禁止の報告が残るので、[保持する期間と依存の意図](memo-lint.md#no-manual-memoization)を確認して外す。外して消失が出た場合は、また `--fix` から始める。
 
-同じファイル・同じ Compiler でラッパーを一つ外し、ソースマップを除く生成 JS が全文一致することを求める。依存配列が同じでも、別の計算とキャッシュが統合される場合は残す。Effect の依存配列で使う値にも同じ条件を適用する。
+同じファイル・同じ Compiler でラッパーを一つ外し、ソースマップを除く生成 JS が全文一致することを求める。依存配列が同じでも、別の計算とキャッシュが統合される場合は残す。Effect の依存配列に使う手動メモは、生成 JS が同じでも自動で外さない。別名やプロパティ経由の使用も調べる。
 
 対象は React からの import を追える呼び出しで、変数の初期値や直接の戻り値など。単純な型引数は変数の型に移し、ファイルの型エラーが増える場合は削除を見送る。型検査で推論の変化が見つかったら変数に型を明示する。コールバックが別の変数、依存が配列リテラル以外、コメントが消えるなど、変換を確認できない場合は見送る。
 
 ## なぜ往復しないか
 
-採用するたびにそのソースを解析し直す。追加・移動は消失件数を必ず減らす。削除は消失件数を増やさず、手動メモ数を減らす。この二つを順に比べると毎回小さくなるので、回数の上限を設けずに停止する。独立に判定した追加・削除を一括適用しない。**停止は自動で直せる候補が尽きたことを意味する。報告が 0 件になる保証はない。** 同じ入力・設定・Compiler でこの自動修正だけを使う場合の性質。手作業や別ルールの変更を含む場合は再検査する。
+消失の修正と手動メモの削除については、採用するたびにそのソースを解析し直す。消失に対する追加・移動は消失件数を必ず減らす。削除は消失件数を増やさず、手動メモ数を減らす。この二つを順に比べると毎回小さくなるので、回数の上限を設けずに停止する。独立に判定した追加・削除を一括適用しない。**停止は自動で直せる候補が尽きたことを意味する。報告が 0 件になる保証はない。** 同じ入力・設定・Compiler でこの自動修正だけを使う場合の性質。手作業や別ルールの変更を含む場合は再検査する。
 
 ## 自動修正できないとき
 

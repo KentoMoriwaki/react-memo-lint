@@ -4,19 +4,20 @@
 
 **警告も含めて 1 → 2 → 3 → 4 の順で直す。同じ段の報告はまとめて直してよい。ただし、第 3 段で宣言前の参照を先に直すよう案内された単位は、その参照を直して再検査する。修正後に再検査し、上の段の報告が増えたらその変更を戻す。**
 
-| 手順 | 報告                                                      | 最初にすること                                                 |
-| ---- | --------------------------------------------------------- | -------------------------------------------------------------- |
-| 1.1  | [no-lint-suppression](#no-lint-suppression)               | 検査を隠すコメントを外す                                       |
-| 1.2  | [no-manual-memoization](#no-manual-memoization)           | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す |
-| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)               | opt-out を外す                                                 |
-| 1.4  | [require-hook-contract](#require-hook-contract)           | 実装を確認して契約を書く（既定は警告）                         |
-| 1.5  | [require-hook-destructuring](#require-hook-destructuring) | hook の戻り値を宣言時に分割する                                |
-| 2.1  | [no-bailout](#no-bailout)                                 | Compiler が断念した原因を直す                                  |
-| 2.2  | [require-compilation](#require-compilation)               | 選ばれなかった関数の役割・名前・宣言位置を確認する             |
-| 3    | [no-dropped-memoization](#no-dropped-memoization)         | リンク先の判定表でメモ化が消えた原因を上から調べる             |
-| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)         | hook が必要とする値に絞る                                      |
-| 4.2  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)   | map の 1 件分を子コンポーネントに移す                          |
-| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                 | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する         |
+| 手順 | 報告                                                              | 最初にすること                                                 |
+| ---- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
+| 1.1  | [no-lint-suppression](#no-lint-suppression)                       | 検査を隠すコメントを外す                                       |
+| 1.2  | [no-manual-memoization](#no-manual-memoization)                   | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す |
+| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)                       | opt-out を外す                                                 |
+| 1.4  | [require-hook-contract](#require-hook-contract)                   | 実装を確認して契約を書く（既定は警告）                         |
+| 1.5  | [require-hook-destructuring](#require-hook-destructuring)         | hook の戻り値を宣言時に分割する                                |
+| 2.1  | [no-bailout](#no-bailout)                                         | Compiler が断念した原因を直す                                  |
+| 2.2  | [require-compilation](#require-compilation)                       | 選ばれなかった関数の役割・名前・宣言位置を確認する             |
+| 3    | [no-dropped-memoization](#no-dropped-memoization)                 | リンク先の判定表でメモ化が消えた原因を上から調べる             |
+| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)                 | hook が必要とする値に絞る                                      |
+| 4.2  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map の 1 件分を子コンポーネントに移す                          |
+| 4.3  | [no-effect-derived-dependencies](#no-effect-derived-dependencies) | Effect の中で計算し、元の値を依存配列に書く                    |
+| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                         | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する         |
 
 ## 段ごとの進め方
 
@@ -38,6 +39,8 @@ React のルールや全ルールを無効にするコメントを削除する�
 > [第 1 段](#段ごとの進め方)の規約から直す。同じ段はまとめて直してよい。再検査で第 1 段が 0 件になったら第 2 段へ進む。
 
 既定の `selective` では `React.memo` だけがこのルールの対象。`forbid` では `useMemo`、`useCallback` も外して Compiler に任せる。[安全に外せる手動メモ](selective-memo.md#余分な手動メモを外す条件)には自動修正が付く。呼び出しごとに 1 件報告し、次のケースでは具体的な注意点を表示する。使わなくなった import や再エクスポートも同時に削除する。依存の過不足も報告されている場合は、外す前に[その意図を確認する](#memo-not-preserved)。
+
+Effect の依存に使う手動メモを外すときは、[Effect 内への移動か、共有する計算の切り出し](#no-effect-derived-dependencies)も一緒に行う。
 
 ### マウント中の状態を useMemo で保持している
 
@@ -369,6 +372,51 @@ return <Child items={data.items} />; // 許容
 > 第 1〜3 段が 0 件なら、[第 4 段](#段ごとの進め方)はまとめて直してよい。修正後に再検査し、第 1〜3 段の報告が増えたら戻す。
 
 リスト内で props を毎回作り直すことを防ぐための規約。hook の入力の検査とは独立している。`map` からは単一の JSX 要素を返す。入れ子の JSX や新しいオブジェクト・関数を作る処理は子コンポーネントに移し、既存の参照かプリミティブ値を渡す。
+
+## no-effect-derived-dependencies
+
+> 第 1〜3 段が 0 件なら、[第 4 段](#段ごとの進め方)はまとめて直してよい。修正後に再検査し、第 1〜3 段の報告が増えたら戻す。
+
+両設定の Oxlint で既定のエラー。React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` を検査する。依存配列はその場で書き、各要素を展開せずに列挙する。依存配列を省略した Effect は対象外。
+
+**まず、計算を Effect の中に移し、元の値を依存配列に書く。** 例えば、一覧の取得に使う ID は Effect の中で作る。
+
+```tsx
+// 修正前
+const ids = items.map((item) => item.id);
+useEffect(() => {
+  load(ids).then(setPrices);
+}, [ids, load]);
+
+// 修正後
+useEffect(() => {
+  const ids = items.map((item) => item.id);
+  load(ids).then(setPrices);
+}, [items, load]);
+```
+
+`ids` の計算が読むのは `items` だけでも、その配列を使って合計金額を計算すると、Compiler が `prices` も一緒に比較することがある。取得のたびに新しい価格オブジェクトが届くと、`prices` の更新で `ids` が作り直され、次の取得が始まる。表示処理の追加で接続がやり直される場合もある。**現在のキャッシュ条件や Effect 内に setter があるかどうかにかかわらず、ソース上の依存値の作り方を検査する。**
+
+### 何を依存配列に書けるか
+
+- props、state、hook の戻り値、そのプロパティや `const` の別名、モジュールの値はそのまま使える。hook 自体から毎回新しい参照が返る場合は [no-unstable-hook-input](#no-unstable-hook-input) も確認する。
+- 真偽値・数値・文字列の計算結果は外に残せる。例えば `const isActive = selectedId === id` は `[isActive]` でよい。両方の ID を依存にすると、真偽が変わらないときも同期が走り得る。
+- レンダー中に計算したオブジェクト・配列・関数は直接入れない。分割代入の rest、参照を作る既定値、関数呼び出しによる参照も対象。取得関数が内部で同じオブジェクトを返す場合も、通常の呼び出しには安定性を仮定しない。型の分からない計算も報告する。実際に文字列などを返す場合は、戻り値の型や tsconfig、依存パッケージを確認する。
+- ほかでも同じ参照が必要なら、[共有する計算の例](selective-memo.md#effect-の依存配列)のように `selective` では `useMemo`、関数なら `useCallback` を使える。`forbid` では計算に必要な引数を受け取る `"use memo"` 付きの custom hook に分ける。
+
+### 文字列から復元している場合
+
+`const key = JSON.stringify(items)` を依存にして Effect 内で `JSON.parse(key)` する場合は、両方を取り除いて `items` を使う。ID の配列を `join` して `split` で戻す場合も同じ。型から配列と分かる場合は `String(ids)` や `ids.toString()` をカンマで分割する処理も調べる。文字列自体を表示・送信する用途や、外から届いた JSON を読む処理は許容する。
+
+同じ依存値からの復元を、ローカルの別名、単純な条件式、`useMemo` の戻り値などを通して照合する。`join` と `split` は区切りのリテラルが異なるときは除外し、動的な区切りでは一致の可能性を報告する。独自の変換関数、別ファイル・別 hook の中の処理、データ構造に格納した文字列、任意の加工を挟んだ経路は網羅しない。自動変換はしない。元の参照を比較すると同期の頻度が変わり得るので、必要な更新と不要な再実行の両方をテストする。
+
+### 自動修正と再検査
+
+`npx oxlint --fix` の後で `npx oxlint` を実行する。ほかのルールと修正範囲が重なるときは、差分を確認してもう一度この組を実行する。
+
+- 単独の `const` で、コンポーネントの引数から作る単純なオブジェクトや配列、`() => send(id)` のような関数、型が分かる配列の `map(x => x.id)` などが候補。引数の値はレンダー間で直接書き換えず、プロパティの読み取りは純粋であることを前提とする。
+- 直後の Effect だけで使う場合は宣言を中に移し、ほかの依存とクリーンアップの戻り値を保つ。ほかでも使う場合は `selective` で `useMemo` または `useCallback` を試す。`forbid` では hook の切り出し範囲と名前を人が決める。
+- 名前の衝突や任意の関数呼び出しなどは手で直す。再コンパイルして Compiler とメモ化の診断、コメント、型エラーを確認した候補だけを適用する。同期のタイミングや参照の共有が意図どおりかは差分とテストで確認する。
 
 <a id="memo-scope"></a>
 

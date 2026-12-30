@@ -28,7 +28,8 @@ function state(
 }
 type State = ReturnType<typeof state>;
 
-function trial(current: State, edits: Edit[], removing: boolean) {
+function trial(current: State, edits: Edit[], kind: "remove" | "restore" | "effect") {
+  const removing = kind === "remove";
   const { file, source, compilation, project } = current;
   const text = apply(source, edits);
   // Most rejected removals already differ in JS. Avoid materializing
@@ -37,7 +38,7 @@ function trial(current: State, edits: Edit[], removing: boolean) {
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   if (
     !result.code ||
-    (result.code === compilation.code) !== removing ||
+    (kind !== "effect" && (result.code === compilation.code) !== removing) ||
     result.events.length !== compilation.events.length
   )
     return;
@@ -57,7 +58,7 @@ function trial(current: State, edits: Edit[], removing: boolean) {
   const next = state(file, text, project, result);
   if (
     current.comments !== next.comments ||
-    (!removing && next.drops.length >= current.drops.length)
+    (kind === "restore" && next.drops.length >= current.drops.length)
   )
     return;
   const issues = current.issues.slice();
@@ -67,6 +68,31 @@ function trial(current: State, edits: Edit[], removing: boolean) {
     issues.splice(i, 1);
   }
   return next;
+}
+
+// Effect fixes can deliberately change generated code without fixing a drop.
+// Keep the same compilation, diagnostic and comment checks as memo repairs.
+export function verifyEffectEdit(
+  file: string,
+  source: string,
+  project: Project,
+  edits: Edit[],
+  start: number,
+) {
+  try {
+    const before = state(file, source, project);
+    if (
+      !before.compilation.events.some(
+        (e) => e.kind === "CompileSuccess" && e.fnLoc.start.index === start,
+      )
+    )
+      return false;
+    const next = trial(before, edits, "effect");
+    return !!next && typeChecks(file, source, next.source);
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof InspectionError) return false;
+    throw error;
+  }
 }
 
 type Guidance = Map<Finding, string>;
@@ -138,7 +164,7 @@ function restore(current: State, tips?: Guidance) {
     let wide: ReturnType<typeof widerMove>;
     const verified: { next: State; rows: typeof old; option: (typeof options)[number] }[] = [];
     for (const option of options) {
-      const next = trial(current, option.edits, false);
+      const next = trial(current, option.edits, "restore");
       if (!next) continue;
       const after = observe(
         file,
@@ -223,7 +249,7 @@ function remove(current: State) {
     ),
   );
   for (const { edits, label, loc, typed } of removals(current.ast, current.source, compiled)) {
-    const next = trial(current, edits, true);
+    const next = trial(current, edits, "remove");
     // Moving a type argument onto the declaration can trigger excess
     // property checks which did not apply to the factory return value.
     if (next && (!typed || typeChecks(current.file, current.source, next.source)))

@@ -400,7 +400,7 @@ export function Card({a,b,c}) {
     const lint = () => runOxlint(root, wide).diagnostics;
     const steps = (reports) => reports.map((r) => r.message.match(/\[手順 ([\d.]+)\]/)?.[1]).sort();
     const reports = lint();
-    assert.deepEqual(steps(reports), ["1.4", "4.2", "5"]);
+    assert.deepEqual(steps(reports), ["1.4", "4.2", "4.3", "5"]);
     assert.equal(reports.find((r) => r.rule === "require-hook-contract").severity, "warning");
     const scope = reports.find((r) => r.rule === "no-wide-memo-scope");
     assert.match(scope.message, /警告.*第 1〜4 段が 0 件.*第 5 段.*--fix.*まとめて/);
@@ -419,8 +419,14 @@ export function Card({a,b,c}) {
         contracts: { "lib#useData": { returns: "stable" } },
       }),
     );
-    assert.deepEqual(steps(lint()), ["4.2", "5"]);
-    writeFileSync(join(root, "src", file), source.replace("item={{i}}", "item={i}"));
+    assert.deepEqual(steps(lint()), ["4.2", "4.3", "5"]);
+    writeFileSync(
+      join(root, "src", file),
+      source
+        .replace("item={{i}}", "item={i}")
+        .replace("const value = build(b);", "")
+        .replace("log(value), [value]", "log(build(b)), [b]"),
+    );
     assert.deepEqual(steps(lint()), ["5"]);
     runOxlint(root, wide, true);
     assert.deepEqual(lint(), []);
