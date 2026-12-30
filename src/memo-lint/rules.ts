@@ -99,7 +99,9 @@ function dropMessage(
   const { edit, tips } = result;
   if (!edit) {
     const tip = tips.get(finding);
-    return (tip ? tip + "\n" : "") + repairMessage(finding);
+    return tip && !finding.facts?.unit?.referencesBeforeDeclaration
+      ? withRepair("no-dropped-memoization", tip + "\n" + finding.message)
+      : repairMessage(finding);
   }
   // One edit covers the file. A sibling report may disappear as a result,
   // so defer its manual instructions until the user checks the new text.

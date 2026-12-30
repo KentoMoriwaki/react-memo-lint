@@ -4,21 +4,8 @@ import { analyze } from "../memo-lint/analyze.js";
 import type { Finding } from "../memo-lint/memo-lint.js";
 import type { Project } from "../project.js";
 import { apply, type Edit } from "./edits.js";
-import { removals } from "./remove.js";
-import { typeChecks } from "./extract.js";
-import { withHookResult, guards, noWider, observe, preserves, proposals } from "./restore.js";
-
-// Extraction moves comments inside the initializer with it. All other
-// comments, including those on the declaration, must stay in order.
-function commentsOf(ast: ReturnType<typeof parse>, moved?: Edit) {
-  const comments = ast.comments ?? [];
-  const inside = (c: (typeof comments)[number]) =>
-    !!moved && c.start! >= moved.start && c.end! <= moved.end;
-  const ordered = moved
-    ? [...comments.filter((c) => !inside(c)), ...comments.filter(inside)]
-    : comments;
-  return JSON.stringify(ordered.map((c) => [c.type, c.value]));
-}
+import { removals, typeChecks } from "./remove.js";
+import { guards, noWider, observe, preserves, proposals, widerMove } from "./restore.js";
 
 function state(
   file: string,
@@ -31,7 +18,7 @@ function state(
   const ast = parse(file, source);
   const findings = initial ?? analyze(file, source, compilation, project, { trial: ast });
   const drops = findings.filter((f) => f.rule === "no-dropped-memoization");
-  const comments = commentsOf(ast);
+  const comments = JSON.stringify(ast.comments?.map((c) => [c.type, c.value]));
   const diagnostics = lintSource(file, source);
   const issues = [
     ...findings.map((f) => [f.rule, f.function, f.kind, f.facts?.value?.name].join("/")),
@@ -41,7 +28,7 @@ function state(
 }
 type State = ReturnType<typeof state>;
 
-function trial(current: State, edits: Edit[], removing: boolean, hook?: string) {
+function trial(current: State, edits: Edit[], removing: boolean) {
   const { file, source, compilation, project } = current;
   const text = apply(source, edits);
   // Most rejected removals already differ in JS. Avoid materializing
@@ -51,20 +38,9 @@ function trial(current: State, edits: Edit[], removing: boolean, hook?: string) 
   if (
     !result.code ||
     (result.code === compilation.code) !== removing ||
-    result.events.length !== compilation.events.length + (hook ? 1 : 0)
+    result.events.length !== compilation.events.length
   )
     return;
-  // Extraction appends exactly one new top-level hook after all existing
-  // functions. All original outcomes still have to match individually.
-  if (hook) {
-    const extra = result.events.at(-1);
-    if (
-      extra?.kind !== "CompileSuccess" ||
-      extra.fnName !== hook ||
-      !text.startsWith("function " + hook, extra.fnLoc.start.index)
-    )
-      return;
-  }
   // An import edit shifts all functions. Compare outcomes at the translated
   // starts, not just the number of functions which still compile.
   const ordered = edits.toSorted((a, b) => b.start - a.start);
@@ -80,7 +56,7 @@ function trial(current: State, edits: Edit[], removing: boolean, hook?: string) 
   }
   const next = state(file, text, project, result);
   if (
-    (hook ? commentsOf(current.ast, edits[0]) : current.comments) !== next.comments ||
+    current.comments !== next.comments ||
     (!removing && next.drops.length >= current.drops.length)
   )
     return;
@@ -95,7 +71,11 @@ function trial(current: State, edits: Edit[], removing: boolean, hook?: string) 
 
 type Guidance = Map<Finding, string>;
 
+const designHook =
+  '必要な入力に絞り、"use memo" 付きの custom hook に分けてください。意味のまとまりとテストのしやすさから、範囲と名前を決めてください。';
+
 function restore(current: State, tips?: Guidance) {
+  const forbid = current.project.manualMemoization === "forbid";
   const { file, source, compilation } = current;
   const observations = new Map<number, ReturnType<typeof observe>>();
   for (const finding of current.drops) {
@@ -142,15 +122,25 @@ function restore(current: State, tips?: Guidance) {
       );
       continue;
     }
-    const choices = proposals(file, source, before, finding, current.project.manualMemoization);
+    const choices = proposals(source, before, finding);
     if (!choices?.options.length) continue;
     const { name, options } = choices;
     const old = guards(before);
+    const targets = new Set([name]);
+    for (const drop of current.drops) {
+      if (
+        drop.functionLoc?.line === loc.line &&
+        drop.functionLoc.column === loc.column &&
+        drop.facts?.value?.name
+      )
+        targets.add(drop.facts.value.name);
+    }
+    let wide: ReturnType<typeof widerMove>;
     const verified: { next: State; rows: typeof old; option: (typeof options)[number] }[] = [];
     for (const option of options) {
-      const next = trial(current, option.edits, false, option.hook);
+      const next = trial(current, option.edits, false);
       if (!next) continue;
-      let after = observe(
+      const after = observe(
         file,
         next.source,
         next.compilation,
@@ -158,22 +148,17 @@ function restore(current: State, tips?: Guidance) {
         next.ast,
       );
       if (!after) continue;
-      if (option.hook) {
-        const hook = observe(
-          file,
-          next.source,
-          next.compilation,
-          next.compilation.events.at(-1)!.fnLoc!.start.index,
-          next.ast,
-        );
-        if (!hook) continue;
-        after = withHookResult(after, name, hook, option.fields);
-        if (!after) continue;
-      }
       const rows = guards(after, name === "return");
       if (!rows.has(name) || !preserves(old, rows)) continue;
       if (next.drops.some((d) => d.function === finding.function && d.facts?.value?.name === name))
         continue;
+      if (option.kind === "move") {
+        const extra = widerMove(before, old, rows, targets);
+        if (extra) {
+          wide ??= extra;
+          continue;
+        }
+      }
       verified.push({ next, rows, option });
     }
     // Moves precede wrappers on a tie. Leave incomparable alternatives to
@@ -181,29 +166,48 @@ function restore(current: State, tips?: Guidance) {
     const best = verified.find((a) =>
       verified.every((b) => a === b || noWider(a.rows, b.rows, name)),
     );
+    const warning =
+      wide &&
+      "`" +
+        wide.name +
+        "` の入力は [" +
+        wide.inputs.join(", ") +
+        "] ですが、宣言を移す案の比較条件は [" +
+        wide.deps.join(", ") +
+        "] です。無関係な入力でも再計算されるため移動しません。";
     if (!best) {
-      // The shared diagnostic already points to the reference to fix first.
-      if (finding.facts?.unit?.referencesBeforeDeclaration) continue;
       tips?.set(
         finding,
-        verified.length
-          ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
-          : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
-      );
-      continue;
-    }
-    // A wider move would hide this drop permanently. If the narrow hook
-    // cannot be typed safely, leave the choice to the author.
-    if (best.option.hook && !typeChecks(file, source, best.next.source)) {
-      tips?.set(
-        finding,
-        '計算を "use memo" 付きの ' +
-          best.option.hook +
-          " に分けると型エラーが増えます。引数と戻り値の型や、関数内だけで使える型を確認してください。",
+        warning && !verified.length
+          ? warning + (forbid ? designHook : "入力が異なる計算を分けてください。")
+          : verified.length
+            ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
+            : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
       );
       continue;
     }
     const deps = best.rows.get(name)!.deps.join(", ");
+    // The memo probe is the same in both presets. In forbid, use only its
+    // measured conditions. Neither its edits nor its import may enter a plan.
+    if (best.option.kind === "memo" && forbid) {
+      const moved = verified.find((v) => v.option.kind === "move");
+      const comparison =
+        warning ??
+        (moved
+          ? "宣言を移す案の比較条件は [" + moved.rows.get(name)!.deps.join(", ") + "] です。"
+          : "宣言の移動だけで同じ条件にできることを確認できません。");
+      tips?.set(
+        finding,
+        "`" +
+          name +
+          "` を独立にメモ化した試行で、生成コードの比較条件は [" +
+          deps +
+          "] です。" +
+          comparison +
+          designHook,
+      );
+      continue;
+    }
     return {
       next: best.next,
       loc: finding.loc,

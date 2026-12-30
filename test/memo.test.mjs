@@ -292,7 +292,7 @@ export function Card({a,b,c}) {
   assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
 });
 
-test("keep what each hook reads and move independent calculations together", () => {
+test("identify hook inputs and retain drops when moving the group would widen guards", () => {
   const values = `const one = build(a);
     const two = build(b);
     const three = build(c);`;
@@ -328,7 +328,7 @@ test("keep what each hook reads and move independent calculations together", () 
   for (const { rule, message } of before) {
     assert.equal(rule, "no-dropped-memoization");
     assert.match(message, /hook が読む宣言.*`label`.*依存は確認できません/);
-    assert.match(message, /^手で直す前に .*--fix/);
+    assert.match(message, /custom hook/);
     assert.doesNotMatch(message, /String\(\)|useMemo/);
   }
 
@@ -337,9 +337,10 @@ test("keep what each hook reads and move independent calculations together", () 
   assert.equal(mixed.length, 3);
   assert.match(mixed[0].message, /hook `useEffect`（L\d+）の引数.*`one` を参照/);
   assert.match(mixed[1].message, /hook `useState`（L\d+）の引数.*`two` を参照/);
-  assert.match(mixed[0].message, /"use memo".*usePanelOne\(a\)[^]*usePanelTwo\(b\)/);
+  assert.match(mixed[0].message, /one.*\[a\].*"use memo".*custom hook/);
+  assert.match(mixed[1].message, /two.*\[b\].*"use memo".*custom hook/);
   assert.match(mixed[2].message, /`three` への依存は確認できません/);
-  assert.ok(mixed.every((d) => d.message.includes("--fix")));
+  assert.ok(mixed.every((d) => !d.message.includes("--fix")));
 });
 
 test("Oxlint reports the same findings at the same places", () => {
@@ -350,7 +351,8 @@ test("Oxlint reports the same findings at the same places", () => {
   );
   assert.match(first.message, /`files` の入力は cards、entries/);
   assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
-  assert.match(first.message, /--fix[^]*files .*"use memo".*\[cards, entries\]/);
+  assert.match(first.message, /--fix/);
+  assert.doesNotMatch(first.message, /useMemo|useCallback|usePanelFiles/);
   assert.deepEqual(
     reports
       .filter((m) => m.rule === "no-compiler-opt-out")

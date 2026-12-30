@@ -5,8 +5,6 @@ import { candidates, conditions, rewrite, type Observed } from "../memo-scope/ch
 import type { Fn, Statement } from "../memo-scope/graph.js";
 import type { Compilation } from "../compile.js";
 import type { Finding } from "../memo-lint/memo-lint.js";
-import type { Project } from "../project.js";
-import { extract } from "./extract.js";
 import { reactImport, type Edit } from "./edits.js";
 
 function hookReference(fn: Fn, hook: string, source: string) {
@@ -69,8 +67,7 @@ function hiddenHooks({ fn, st }: Observed) {
 interface Option {
   edits: Edit[];
   label: string;
-  hook?: string;
-  fields?: Map<string, string>;
+  kind: "move" | "split" | "memo";
 }
 
 // Caching a builder's initial value would reuse the previous render's
@@ -124,13 +121,7 @@ function mutated(binding: Binding, seen = new Set<Binding>()): boolean {
 
 // Only wrap unconditional, single const initializers. Both hook arguments
 // and dependency arrays read inputs eagerly, even for a deferred callback.
-function wrap(
-  file: string,
-  source: string,
-  { fn, name: owner }: Observed,
-  target: Statement,
-  mode: Project["manualMemoization"],
-): Option | undefined {
+function wrap(source: string, { fn }: Observed, target: Statement): Option | undefined {
   if (!target.movable || target.declarations.length !== 1) return;
   // A completed loop before the declaration is harmless. Only a return
   // from this function can bypass an otherwise top-level hook.
@@ -164,7 +155,6 @@ function wrap(
     const b = fn.scope.getBinding(name);
     if (!b?.constant || b.identifier.start! >= target.start) return;
   }
-  if (mode === "forbid") return extract(file, source, fn, target, owner);
   const hook = t.isFunction(init) ? "useCallback" : "useMemo";
   const use = hookReference(fn, hook, source);
   if (!use) return;
@@ -173,6 +163,7 @@ function wrap(
   const callback = hook === "useMemo" ? "() => (" + original + ")" : original;
   const text = use.ref + "(" + callback + ", " + deps + ")";
   return {
+    kind: "memo",
     edits: [...use.edits, { start: init.start!, end: init.end!, text }],
     label: " を " + use.ref + "(…, " + deps + ") で包みます。",
   };
@@ -208,6 +199,7 @@ function* moves(source: string, before: Observed, target: Statement, unsafe: Set
       const plan = { before, order, cuts: new Map() };
       const fix = rewrite(source, [plan]).edits.get(plan)!;
       yield {
+        kind: "move" as const,
         edits: [{ start: fix.range[0], end: fix.range[1], text: fix.text }],
         label:
           " の宣言を " +
@@ -235,31 +227,6 @@ export function observe(
     include: (i) => i === start,
     observedSource: ast,
   })[0]?.observe();
-}
-
-// A custom hook call is not itself guarded. Project the observed cache of
-// its return onto the caller's declaration before expanding dependencies.
-// Map projected parameters back to the property read at the call site.
-export function withHookResult(
-  caller: Observed,
-  name: string,
-  hook: Observed,
-  fields?: Map<string, string>,
-): Observed | undefined {
-  const id = caller.fn.scope.getBinding(name)?.identifier;
-  const returns = hook.rows.filter((row) => row.name === "return");
-  if (!id || returns.length !== 1) return;
-  const deps = returns[0].deps
-    .map((dep) => dep.replace(/^[^?.\[]+/, (key) => fields?.get(key) ?? key))
-    .sort();
-  const names = caller.st.find((s) => s.names.includes(name))!.names;
-  const projected = names.map((n) => ({
-    ...returns[0],
-    deps,
-    name: n,
-    start: caller.fn.scope.getBinding(n)!.identifier.start!,
-  }));
-  return { ...caller, rows: [...caller.rows, ...projected] };
 }
 
 // Track the same top-level bindings even if the generated guard IDs,
@@ -376,6 +343,7 @@ function splitHook(
       name,
       options: [
         {
+          kind: "split",
           edits: [
             { start, end: start, text },
             { start: hook.node.start!, end: hook.node.end!, text: local },
@@ -387,13 +355,7 @@ function splitHook(
   }
 }
 
-export function proposals(
-  file: string,
-  source: string,
-  before: Observed,
-  finding: Finding,
-  mode: Project["manualMemoization"],
-) {
+export function proposals(source: string, before: Observed, finding: Finding) {
   const closure = finding.kind === "hoisted-hook-value" && finding.facts?.usedBy;
   if (closure && closure.usedBeforeDeclaration) return;
   const name = closure ? closure.name : finding.facts?.value?.name;
@@ -402,12 +364,30 @@ export function proposals(
   const unsafe = hiddenHooks(before);
   if (unsafe.has(target)) return;
   const options: Option[] = [...moves(source, before, target, unsafe)];
-  const memo = !closure && wrap(file, source, before, target, mode);
+  const memo = !closure && wrap(source, before, target);
   if (memo) options.push(memo);
   return { name, options };
 }
 
 type Guards = ReturnType<typeof guards>;
+// Moving a group can silence a sibling drop as well. Even if no memo
+// probe compiled, don't accept a guard driven by an unrelated input.
+// Follow the original declaration reads, stopping at hook results.
+export function widerMove(before: Observed, old: Guards, rows: Guards, names: Set<string>) {
+  for (const name of names) {
+    const declaration = before.st.find((s) => s.names.includes(name));
+    const row = rows.get(name);
+    if (!row || old.has(name) || !declaration || declaration.hook) continue;
+    const inputs = new Set(declaration.reads);
+    for (const input of inputs) {
+      const source = before.st.find((s) => s.names.includes(input));
+      if (source && !source.hook) for (const read of source.reads) inputs.add(read);
+    }
+    if (row.deps.some((dep) => !inputs.has(dep.split(/[?.\[]/, 1)[0])))
+      return { name, deps: row.deps, inputs: [...declaration.reads] };
+  }
+}
+
 export function preserves(old: Guards, next: Guards) {
   for (const [name, row] of old) {
     const other = next.get(name);

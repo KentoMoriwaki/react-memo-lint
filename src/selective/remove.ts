@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { withTrialProgram } from "../types.js";
 import { traverse, types as t } from "@babel/core";
 import type { Binding, NodePath } from "@babel/traverse";
 import type { Position } from "../compile.js";
@@ -166,4 +168,24 @@ export function removals(ast: t.File, source: string, compiled: Set<number>) {
     },
   });
   return proposals.reverse();
+}
+
+function diagnostics(file: string, source: string) {
+  return withTrialProgram(file, source, (program) =>
+    [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map(
+      (d) => d.code + "/" + d.text,
+    ),
+  );
+}
+
+// Moving the generic argument to the declaration can change excess property checks.
+export function typeChecks(file: string, source: string, text: string) {
+  file = resolve(file);
+  const issues = diagnostics(file, source);
+  for (const issue of diagnostics(file, text)) {
+    const i = issues.indexOf(issue);
+    if (i < 0) return false;
+    issues.splice(i, 1);
+  }
+  return true;
 }
