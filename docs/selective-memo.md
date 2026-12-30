@@ -27,7 +27,7 @@ npx oxlint
 }
 ```
 
-手動メモの禁止を続ける場合は、既存の設定に `"manualMemoization": "forbid"` を追加する。[更新手順](../README.md#v061-からの更新)と [禁止を続ける場合の直し方](memo-lint.md)を参照。
+手動メモの禁止を続ける場合は、既存の設定に `"manualMemoization": "forbid"` を追加する。[更新手順](../README.md#v061-から-v070-への更新)と [禁止を続ける場合の直し方](memo-lint.md)を参照。
 
 アプリ・テスト・Storybook のすべてで、同じ入力を同梱の `reactCompiler()` に通すことが前提。Compiler を通さない実行環境では、手動メモを外すと参照や実行回数が変わり得る。設定は Compiler の変換オプションに影響しない。
 

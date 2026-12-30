@@ -107,7 +107,7 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-### v0.6.1 からの更新
+### v0.6.1 から v0.7.0 への更新
 
 **更新すると、既存の設定でも `manualMemoization` の省略時は `selective` になる。** 新しい既定を使う場合、設定項目の追加は不要。
 
@@ -122,7 +122,7 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `forbid` では `useMemo`、`useCallback`、`React.memo` を禁止し、[`no-wide-memo-scope`](docs/memo-scope.md) も引き続き有効になる。[従来の手順](docs/memo-lint.md)に沿って直す。
 
-1. `devDependencies` の tarball URL とロックファイルを更新し、アプリ・テスト・Storybook のすべてで同じ `reactCompiler()` を使う。
+1. `devDependencies` の URL を [react-memo-lint-0.7.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.7.0/react-memo-lint-0.7.0.tgz) に変更し、ロックファイルを更新する。アプリ・テスト・Storybook のすべてで同じ `reactCompiler()` を使う。
 2. `npx oxlint` で更新前後の差分を確認する。`selective` では別名で import した Effect などの依存漏れが新たに報告される場合がある。手動メモ関連のルールを上書きしている場合は、[設定ごとの検査内容](docs/selective-memo.md#設定と移行)も確認する。
 3. `selective` では手で直す前に `npx oxlint --fix` を実行する。差分を確認し、`npx oxlint` で再検査して残った報告だけを手で直す。`forbid` では[従来の手順](docs/memo-lint.md)に従う。
 4. Oxlint、型検査、テスト、ビルドを再実行する。手動メモを外して型推論が変わった場合は変数に型を指定する。
