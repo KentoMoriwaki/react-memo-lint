@@ -151,8 +151,11 @@ function memoRule(rule: string): CreateRule {
 }
 
 function scopeMessage(report: ScopeSuggestion) {
-  const { name, changes, comparisons, widerComparisons } = report;
-  const lines = [`\`${name}\` のメモ化の範囲を狭められます。`];
+  const { name, changes, comparisons, widerComparisons, moves, conversions } = report;
+  const steps = [];
+  if (moves.length) steps.push("宣言の並び替え");
+  if (conversions.length) steps.push("宣言時のプリミティブ変換");
+  const lines = [`\`${name}\` は${steps.join("と")}でメモ化の範囲を狭められます。`];
   for (const [label, items] of [
     ["依存元", changes],
     ["直接の比較条件", comparisons],

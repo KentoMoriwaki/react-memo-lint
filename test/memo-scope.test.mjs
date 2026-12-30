@@ -357,6 +357,8 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
     const before = runOxlint(root, wide).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
     assert.equal(before.length, 2);
     assert.ok(before.every((d) => d.severity === "error" && d.message.includes("--fix")));
+    assert.match(before[0].message, /宣言時のプリミティブ変換/);
+    assert.match(before[1].message, /宣言の並び替え/);
     assert.match(before[0].message, /token.*2→1/);
     assert.match(before[1].message, /item.*3→2/);
     assert.deepEqual(runOxlint(root, {}, true).diagnostics, []);
