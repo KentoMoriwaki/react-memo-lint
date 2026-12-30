@@ -4,7 +4,6 @@ import {
   definition,
   enclosingFunction,
   hookCall,
-  propertyName,
   reactAPI,
   unwrap,
   type FunctionNode,
@@ -14,7 +13,7 @@ import {
 import { findProject } from "./project.js";
 import { withRepair } from "./repair.js";
 import { expressionTypes, isPrimitive } from "./types.js";
-import { restoredDependency } from "./effect-serialization.js";
+import { effectString } from "./effect-string.js";
 import { effectFix } from "./effect-fix.js";
 
 const effects = new Set(["useEffect", "useInsertionEffect", "useLayoutEffect"]);
@@ -23,56 +22,23 @@ type TypeOf = ReturnType<typeof expressionTypes>;
 
 // Follow projections and local aliases back to the render that created the value.
 // A rest binding allocates, even if the source itself is a prop or hook result.
-function derived(source: SourceCode, typeOf: TypeOf, fn: FunctionNode, value: Node) {
-  // A chain of alternatives can reach the same initializer through many paths.
-  // An empty fallback is safe as a source of elements but not as a dependency.
-  const values = new Map<Node, boolean>();
-  const collections = new Map<Node, boolean>();
-
-  function check(input: MaybeNode, selecting = false): boolean {
-    const node = unwrap(input);
-    if (!node) return true;
-    const cache = selecting ? collections : values;
-    const known = cache.get(node);
-    if (known !== undefined) return known;
-    cache.set(node, true); // Cyclic definitions cannot establish an existing reference.
-    const result = inspect(node, selecting);
-    cache.set(node, result);
-    return result;
-  }
-
-  function inspect(node: Node, selecting: boolean): boolean {
+function derived(
+  source: SourceCode,
+  typeOf: TypeOf,
+  fn: FunctionNode,
+  value: Node,
+  seen = new Set<Node>(),
+): boolean {
+  let node: MaybeNode = unwrap(value);
+  while (node && !seen.has(node)) {
+    seen.add(node);
     if (isPrimitive(typeOf, node)) return false;
-    if (node.type === "ConditionalExpression")
-      return check(node.consequent, selecting) || check(node.alternate, selecting);
-    if (node.type === "LogicalExpression") {
-      // The left operand of && is returned only when falsy, so it cannot
-      // supply a new object. Either side of || and ?? can supply one.
-      return (
-        (node.operator !== "&&" && check(node.left, selecting)) || check(node.right, selecting)
-      );
+    if (node.type === "MemberExpression") {
+      if (node.computed && node.property.type !== "Literal") return true;
+      node = unwrap(node.object);
+      continue;
     }
-    if (node.type === "MemberExpression") return check(node.object, true);
-    if (node.type === "CallExpression") {
-      const callee = unwrap(node.callee);
-      // Reading an element is safe only if it wasn't created in this render.
-      // In particular, trace through aliases to catch map(...).find(...).
-      if (
-        callee.type === "MemberExpression" &&
-        typeOf.isCollectionRead(callee.object, propertyName(callee))
-      )
-        return check(callee.object, true);
-      return !hookCall(source, node);
-    }
-    if (
-      selecting &&
-      node.type === "ArrayExpression" &&
-      !node.elements.length &&
-      (node.parent.type === "AssignmentPattern" ||
-        node.parent.type === "LogicalExpression" ||
-        node.parent.type === "ConditionalExpression")
-    )
-      return false;
+    if (node.type === "CallExpression") return !hookCall(source, node);
     if (node.type !== "Identifier") return true;
     const def = definition(source, node);
     if (!def) return false;
@@ -85,13 +51,14 @@ function derived(source: SourceCode, typeOf: TypeOf, fn: FunctionNode, value: No
     }
     for (let p: MaybeNode = def.name; p && p !== def.node; p = p.parent) {
       if (p.type === "RestElement") return true;
-      if (p.type === "AssignmentPattern" && check(p.right, selecting)) return true;
+      if (p.type === "AssignmentPattern" && derived(source, typeOf, fn, p.right, new Set(seen)))
+        return true;
     }
     if (def.type !== "Variable") return false;
     if (def.parent.kind !== "const") return true;
-    return check(def.node.init, selecting);
+    node = unwrap(def.node.init);
   }
-  return check(value);
+  return true;
 }
 
 const rule = "no-effect-derived-dependencies";
@@ -104,14 +71,12 @@ export const noEffectDerivedDependencies: CreateRule = {
     messages: {
       violation: withRepair(
         rule,
-        "レンダー中の計算結果が新しい参照になると、意図せず Effect が再実行されます。" +
-          "Effect の中で計算し、依存配列には計算元の値を指定してください。" +
-          "移動すると余計に動く場合は、同期に必要な ID や既存の要素だけを選んでください。" +
-          "参照を保つ必要がある純粋な計算には {{boundary}} を使えます。文字列・数値・真偽値を返す場合は型を確認してください。",
+        "レンダー中に計算した参照です。Effect の中で計算し、依存配列には計算元の値を指定してください。" +
+          "find のように移動すると余計に動く場合や、参照を共有する場合は {{boundary}} でメモ化してください。",
       ),
-      restored: withRepair(
+      string: withRepair(
         rule,
-        "依存配列で比較するために文字列に変換し、Effect 内で復元しています。変換と復元を外し、元の値を依存配列に指定してください。",
+        "Effect 専用の文字列です。Effect の中で組み立て、依存配列には元の値を指定してください。比較だけに使う文字列は取り除いてください。",
       ),
       opaque: withRepair(
         rule,
@@ -121,10 +86,13 @@ export const noEffectDerivedDependencies: CreateRule = {
   },
   create(context) {
     const source = context.sourceCode;
+    const calls = new Set<Node>();
     const inputs: { call: ESTree.CallExpression; fn: FunctionNode; dep: Node }[] = [];
     return {
       CallExpression(call) {
-        if (call.arguments.length < 2 || !effects.has(reactAPI(source, call.callee) ?? "")) return;
+        if (!effects.has(reactAPI(source, call.callee) ?? "")) return;
+        calls.add(call);
+        if (call.arguments.length < 2) return;
         const fn = enclosingFunction(source, call);
         if (!fn) return;
         const deps = unwrap(call.arguments[1]);
@@ -145,8 +113,8 @@ export const noEffectDerivedDependencies: CreateRule = {
         const project = findProject(dirname(context.filename));
         const forbid = project?.manualMemoization === "forbid";
         for (const { call, fn, dep } of inputs) {
-          if (restoredDependency(source, dep, call.arguments[0], typeOf)) {
-            context.report({ node: dep, messageId: "restored" });
+          if (effectString(source, dep, fn, calls, typeOf)) {
+            context.report({ node: dep, messageId: "string" });
           } else if (derived(source, typeOf, fn, dep)) {
             const boundary = forbid
               ? '"use memo" 付きの custom hook'

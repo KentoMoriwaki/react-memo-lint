@@ -57,33 +57,30 @@ npx oxlint
 
 ### Effect の依存配列
 
-まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。ただし、`items.find(...)` のように[既存の要素を選ぶだけの処理](memo-lint.md#effect-selection)は外に残せる。中に移すと余計に同期する純粋な計算や、表示やほかの処理でも**同じ参照**が必要な計算は、次のように入力を明確にする。
+まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。中に移すと余計に同期する場合や参照を共有する場合は、計算結果をメモ化する。
 
-**`selective`** では次のように書ける。
+例えば、ほかの行だけが変わったときに同期しないよう、選択した行を依存にする。`selective` では次のように書く。
 
 ```tsx
-const ids = useMemo(() => items.map((item) => item.id), [items]);
+const selected = useMemo(() => items.find((item) => item.id === id), [items, id]);
 ```
 
-**`forbid`** では、例えば次の hook をモジュール直下に置き、コンポーネント内で `const ids = useProductIds(items);` とする。
+`forbid` では次の hook をモジュール直下に置き、コンポーネント内で `const selected = useSelectedItem(items, id);` とする。
 
 ```tsx
-function useProductIds(items: { id: number }[]) {
+function useSelectedItem(items: Item[], id: number) {
   "use memo";
-  return items.map((item) => item.id);
+  return items.find((item) => item.id === id);
 }
 ```
 
-どちらでも以下のように使う。`ids` をほかで使わなくなったら、取得用の計算を Effect 内に移せる。
+どちらの設定でも、`selected` と `sync` が同じなら再同期しない。
 
 ```tsx
-const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
 useEffect(() => {
-  load(ids).then(setPrices);
-}, [ids, load]);
+  sync(selected);
+}, [selected, sync]);
 ```
-
-`no-effect-derived-dependencies` は React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` に適用する。依存配列の要素が真偽値・数値・文字列ならその計算を外に残せる。比較用に文字列化して中で復元する方法は使わない。
 
 `react-memo/exhaustive-deps` は公式の `exhaustive-deps` で依存漏れを検査する。Compiler が参照を再利用できるため、レンダー中にオブジェクトなどを作る構文だけから毎回依存が変わると判断する診断は除く。
 

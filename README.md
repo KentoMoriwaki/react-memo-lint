@@ -106,7 +106,7 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
 
-**Effect の中で計算し、元の値を依存配列に書く。** 両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) が既定のエラー。レンダー中に計算した参照を直接依存にすると、表示処理の変更で同期まで繰り返されることがある。真偽値・数値・文字列の計算や、既存の配列から `find` で要素を選ぶ処理は外に残せる。選択した参照だけで同期する場合は [元の配列の変更で余計に同期しないようにする](docs/memo-lint.md#effect-selection)。参照を文字列にして Effect 内で復元する書き方は禁止。[ほかでも同じ参照を使う場合の直し方](docs/selective-memo.md#effect-の依存配列)も参照。
+両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) が既定のエラー。レンダー中に計算した参照や Effect 専用に組み立てた文字列は、Effect の中で計算し、元の値を依存配列に書く。`find` などで移動すると余計に同期する場合は[参照をメモ化する](docs/selective-memo.md#effect-の依存配列)。真偽値・数値の計算、`trim()`、表示にも使う文字列は外に残せる。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 

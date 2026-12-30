@@ -68,15 +68,13 @@ test("allow primitive calculations, projections and hook results; respect shadow
   const alias=items;
   const n=items.map(i=>i.id).length;
   const on=id===n;
-  const title=items.map(i=>i.id).join(",");
-  const text=JSON.stringify(items);
   const row=makeString(id);
-  const x = active ? title : null;
+  const x = active ? row : null;
   const size = Math.round(id);
   const raw=readKey(id);
   const memo=useMemo(()=>({id}),[id]);
   const action=useCallback(()=>read(id),[id]);
-  observe(()=>read(text),[stable, state, alias, data.obj, memo, action, n, on, title, text, row, x, size, raw]);
+  observe(()=>read(on),[stable, state, alias, data.obj, memo, action, n, on, row, x, size, raw]);
   function local(observe: any){const opts={id};observe(()=>read(opts),[opts]);}
 `) +
         `
@@ -90,41 +88,83 @@ declare function readKey(n:number):boolean | number | string | undefined;`,
   );
 });
 
-test("flag serialization only when the matching dependency is restored inside the Effect", () => {
+test("report strings assembled only for Effects, including comparison-only keys", () => {
   const cases = {
-    arrayString: 'const key=String(items.map(i=>i.id));observe(()=>read(key.split(",")),[key])',
-    arrayMethod: 'const key=items.map(i=>i.id).toString();observe(()=>read(key.split(",")),[key])',
-    json: "const key=JSON.stringify(items); observe(()=>read(JSON.parse(key)), [key])",
-    fallback:
-      'const key=globalThis.JSON.stringify(items) ?? ""; observe(()=>read(JSON.parse(key || "[]")), [key])',
-    method:
-      'const key=JSON["stringify"](items);const run=useCallback(()=>read(JSON["parse"](key)),[key]); observe(run,[key])',
-    alias:
-      "const data=JSON.stringify(items); const key=data; layout(()=>{const raw=key; read(JSON.parse(raw))}, [key])",
-    memo: "const key=useMemo(()=>JSON.stringify(items),[items]); insert(()=>read(JSON.parse(key)), [key])",
-    named:
-      "const {parse:decode,stringify:encode}=JSON; const key=encode(items); function run(){ read(decode(key)) } observe(run,[key])",
-    join: 'const key=items.map(i=>i.id).join(","); observe(()=>read(key.split(",")), [key])',
+    template: "const key=`id:${id}`",
+    raw: "const key=String.raw`id:${id}`",
+    plus: 'const key="item-" + id + ":" + active',
+    append: 'let key="item:"; key+=id',
+    assign: 'let key:string; key="item:" + id',
+    typedPlus: "const a=String(id); const b=String(active); const key=a+b",
+    concat: 'const key="id:".concat(String(id))',
+    json: "const key=JSON.stringify(items)",
+    method: 'const key=globalThis.JSON["stringify"](items) ?? ""',
+    renamed: "const {stringify: encode}=JSON; const key=encode(items)",
+    alias: "const data=JSON.stringify(items); const key=data as string",
+    join: 'const key=items.map(i=>i.id).join(",")',
+    optional: 'const key=active ? items.join() : ""',
+    arrayString: "const key=String(items.map(i=>i.id))",
+    arrayMethod: "const key=items.map(i=>i.id).toString()",
+    memoAlias: 'const key=useMemo(()=>{const label="item:"+id;return label},[id])',
+    memo: "const key=useMemo(()=>{return JSON.stringify(items)},[items])",
   };
-  const files = Object.fromEntries(Object.entries(cases).map(([k, s]) => [k + ".tsx", panel(s)]));
-  const bad = Object.keys(files);
-  files["valid.tsx"] = panel(`
- const key=JSON.stringify(items);
- const raw=String(id);
- observe(()=>read(raw.split(",")),[raw]);
- observe(()=>{read(key,JSON.parse(raw));}, [key,raw]);
- observe(()=>{const key='[]';read(JSON.parse(key))},[key]);
- const title=items.map(i=>i.id).join(",");
- observe(()=>read(title.split("/")),[title]);`);
+  const files = Object.fromEntries(
+    Object.entries(cases).map(([k, s]) => [
+      k + ".tsx",
+      panel(s + "; observe(()=>read(key),[key]);"),
+    ]),
+  );
+  files["inline.tsx"] = panel("layout(()=>read(items),[items.join()]);");
+  files["depsOnly.tsx"] = panel("const key=JSON.stringify(items); insert(()=>read(items),[key]);");
+  files["named.tsx"] = panel(
+    "const key=JSON.stringify(items);function run(){read(key)} observe(run,[key]);",
+  );
+  files["callback.tsx"] = panel(
+    "const key=JSON.stringify(items);const run=useCallback(()=>read(key),[key]);observe(run,[key]);",
+  );
+  files["two.tsx"] = panel(
+    "const key=JSON.stringify(items);layout(()=>read(key),[key]);observe(()=>read(key),[key]);",
+  );
   for (const mode of both)
     withProject(files, mode, (root) => {
       const reports = only(runOxlint(root).diagnostics);
-      assert.deepEqual(reports.map((r) => r.file).sort(), bad.toSorted());
-      assert.ok(reports.every((r) => r.message.includes("復元")));
+      assert.deepEqual(
+        reports.map((r) => r.file).sort(),
+        [...Object.keys(files), "two.tsx"].sort(),
+      );
+      assert.ok(reports.every((r) => r.message.includes("Effect の中で組み立て")));
       runOxlint(root, {}, true);
-      for (const file of bad)
-        assert.equal(readFileSync(join(root, "src", file), "utf8"), files[file]);
+      for (const [file, source] of Object.entries(files))
+        assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
     });
+});
+
+test("allow shared strings, normalization, numeric addition and shadowed names", () => {
+  check(
+    {
+      "shared.tsx": panel(`
+      const label = "item:" + id;
+      const json = JSON.stringify(items);
+      const alias = json;
+      const send = () => read(alias);
+      const title = items.join();
+      observe(()=>read(label,JSON.parse(json),title),[label,json,title]);
+      return <button onClick={send} title={title}>{label}</button>;
+    `),
+      "return.tsx": panel("const key=items.join();observe(()=>read(key),[key]);return key;"),
+      "other.tsx": panel("const key=JSON.stringify(items);read(key);observe(()=>read(key),[key]);"),
+      "simple.tsx": panel(`
+      const JSON={stringify:(n:number)=>String(n).trim()};
+      const key=JSON.stringify(id);
+      const name=rest.name.trim();
+      let num=id+1; num+=id;
+      const ok=id===num;
+      const label=active?"on":"off";
+      observe(()=>read(key,name,num,ok,label),[key,name,num,ok,label]);
+    `),
+    },
+    [],
+  );
 });
 
 const project = (body) => `import {useEffect} from "react";
@@ -254,99 +294,46 @@ export function Total({ items, prices, request }: { items: { id: number }[]; pri
     );
 });
 
-test("allow selections from existing inputs without broadening Effect dependencies", () => {
-  const source = `/// <reference lib="es2023.array" />
-import { useEffect, useRef } from "react";
-type Item = {id: number};
-declare function useData():{data?:Item[]};
-type Props = {
-  items: Item[]; other?: readonly Item[]; enabled: boolean; id: number;
-  index: ReadonlyMap<number, Item>; cache: WeakMap<Item, Item>;
-  pair: readonly [Item, Item]; sync: (...args: unknown[]) => void;
-};
-export function View({items, other, enabled, id, index, cache, pair, sync}: Props) {
-  const alias = items;
-  const selected = alias.find(item => item.id === id);
-  const fallback = other?.findLast(x => x.id === id) ?? pair.at(0);
-  const first = (other ?? []).at(0);
-  const {data: list = []} = useData();
-  const last = list.at(-1);
-  const fromMap = index.get(id) || cache.get(items[0]);
-  const choice = enabled ? selected : fallback;
-  const row = enabled && choice;
-  const ref = useRef(null);
-  const target = selected ?? ref;
-  useEffect(() => sync(selected, fallback, first, last, fromMap, row, target),
-    [selected, fallback, first, last, fromMap, row, target, sync]);
+test("do not broaden the inputs of a selection with --fix", () => {
+  const source = `import {useEffect} from "react";
+type Item={id:number};
+export function View({items,id,index,active,sync}:{items:Item[],id:number,index:Map<number,Item>,active:boolean,sync:(x:unknown)=>void}){
+  const selected=items.find(item=>item.id===id);
+  useEffect(()=>sync(selected),[selected,sync]);
+  const first=items.at(0);
+  const current=index.get(id);
+  const choice=active?items[0]:items[1];
+  const fallback=items[0]??null;
+  const row=items[id];
+  useEffect(()=>sync([first,current,choice,fallback,row]),[first,current,choice,fallback,row,sync]);
   return null;
 }`;
   for (const mode of both)
     withProject({ "view.tsx": source }, mode, (root) => {
-      assert.deepEqual(only(runOxlint(root).diagnostics), []);
+      const reports = only(runOxlint(root).diagnostics);
+      assert.equal(reports.length, 6);
+      assert.ok(reports.every((r) => /余計に動く場合.*メモ化/.test(r.message)));
       runOxlint(root, {}, true);
       assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
     });
 });
 
-test("a selector must read an existing collection and every possible result must be safe", () => {
-  const cases = {
-    inline: "const x = items.map(i=>({...i})).find(i=>i.id===id)",
-    alias: "const fresh = items.map(i=>({...i})); const list=fresh; const x=list.at(0)",
-    pushed: "const list:{id:number}[]=[]; list.push({id}); const x=list.find(i=>i.id===id)",
-    factory: "const x = (make(id) as typeof items).find(i=>i.id===id)",
-    map: "const x = new Map([[id,{id}]]).get(id)",
-    opaque: "const x = (items as any).find((i:any)=>i.id===id)",
-    conditional: "const x = active ? {id} : items[0]",
-    logical: "const x = active && make(id)",
-    fallback: "const x = items.find(i=>i.id===id) ?? {id}",
-    defaultList: "const {data=[{id}]} = query(); const x = (data as typeof items).at(0)",
-    or: "const x = make(id) || items[0]",
-    empty: "const x = active ? items : []",
-    customFind: "const x = (items as unknown as {find():object}).find()",
-    customGet:
-      "interface Map { get(id:number):object }; const x = (items as unknown as Map).get(id)",
-  };
-  const files = Object.fromEntries(
-    Object.entries(cases).map(([k, s]) => [k + ".tsx", panel(s + "; observe(()=>read(x),[x]);")]),
-  );
-  check(files, Object.keys(files));
-});
-
-test("keep the memo that supplies a collection through a selection and a conditional", () => {
-  const source = `import { useEffect, useMemo } from "react";
-export function View({items,id,enabled,sync}: {items:{id:number}[],id:number,enabled:boolean,sync:(x:unknown)=>void}) {
-  const rows = useMemo(() => items.map(i=>({id:i.id})), [items]);
-  const selected = enabled ? rows.find(i=>i.id===id) : null;
-  useEffect(()=>sync(selected),[selected,sync]);
-  return null;
-}`;
-  withProject({ "view.tsx": source, "react.d.ts": reactTypes }, {}, (root) => {
-    runOxlint(root, {}, true);
-    assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
-    assert.deepEqual(runOxlint(root).diagnostics, []);
-  });
-});
-
-test("guide opaque selectors to narrower inputs or an explicit pure calculation", () => {
+test("memoize the selection when depending on the entire array would run the Effect too often", () => {
   for (const mode of both) {
     const selective = mode.manualMemoization === "selective";
-    const source = `import { useEffect } from "react";
+    const source = `import { useEffect${selective ? ", useMemo" : ""} } from "react";
 type Item={id:number};
-declare function lookup(items:Item[], id:number):Item | undefined;
 declare function sync(item:Item|undefined):void;
+${selective ? "" : 'function useSelectedItem(items:Item[],id:number){"use memo";return items.find(item=>item.id===id);}'}
 export function View({items,id}:{items:Item[],id:number}){
-  const selected=lookup(items,id);
+  const selected=${selective ? "useMemo(()=>items.find(item=>item.id===id),[items,id])" : "useSelectedItem(items,id)"};
   useEffect(()=>{sync(selected)},[selected]);
   return null;
 }`;
-    const [report] = only(oxlint({ "view.tsx": source }, mode));
-    assert.match(report.message, /余計に動く場合.*既存の要素/);
-    const fixed = selective
-      ? source
-          .replace("import { useEffect", "import { useMemo, useEffect")
-          .replace("=lookup(items,id);", "=useMemo(()=>lookup(items,id),[items,id]);")
-      : source.replace("=lookup(items,id);", "=useSelectedItem(items,id);") +
-        '\nfunction useSelectedItem(items:Item[],id:number){"use memo";return lookup(items,id);}';
-    assert.deepEqual(oxlint({ "view.tsx": fixed }, mode), []);
+    withProject({ "view.tsx": source, "react.d.ts": reactTypes }, mode, (root) => {
+      runOxlint(root, {}, true);
+      assert.deepEqual(runOxlint(root).diagnostics, []);
+      assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
+    });
   }
 });

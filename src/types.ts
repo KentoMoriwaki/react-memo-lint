@@ -159,33 +159,10 @@ export function expressionTypes(context: Context, expressions: Node[]) {
     for (const [i, match] of matches.entries()) types.set(match.expression, results[i]);
   }
   load(expressions);
-  function typeOf(expression: Node) {
+  return (expression: Node) => {
     if (!types.has(expression)) load([expression]);
     return types.get(expression);
-  }
-  // A method called "find" or "get" can also be a user-defined factory.
-  // Require a known collection and the original standard library method.
-  typeOf.isCollectionRead = (receiver: Node, method: string | undefined) => {
-    if (!method || !["at", "find", "findLast", "get"].includes(method)) return false;
-    const type = typeOf(receiver)?.getNonNullableType();
-    if (!type) return false;
-    return (type.isUnionType() ? type.getTypes() : [type]).every((part) => {
-      const collection =
-        method === "get"
-          ? ["Map", "ReadonlyMap", "WeakMap"].includes(part.getSymbol()?.name ?? "")
-          : checker.isArrayType(part) || part.isTupleType();
-      if (!collection) return false;
-      const declarations = part.getProperty(method)?.declarations;
-      return (
-        !!declarations?.length &&
-        declarations.every((decl) => {
-          const file = decl.resolve()?.getSourceFile();
-          return !!file && program.isSourceFileDefaultLibrary(file);
-        })
-      );
-    });
   };
-  return typeOf;
 }
 
 export function isPrimitive(typeOf: ReturnType<typeof expressionTypes>, expression: Node) {
