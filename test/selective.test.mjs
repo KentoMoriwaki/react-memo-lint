@@ -59,6 +59,22 @@ test("selective is the schema and preset default, with the same Compiler gates i
   );
 });
 
+test("both presets accept a computation-only hook with an explicit compiler directive", () => {
+  const source = `export function useVisible(items: string[]) {
+  "use memo";
+  return items.filter(Boolean);
+}`;
+  assert.deepEqual(deps(source, "return"), ["items"]);
+  for (const preset of [config, forbid]) {
+    assert.deepEqual(oxlint({ [file]: source }, preset), []);
+    const reports = oxlint({ [file]: source.replace('"use memo";', "") }, preset);
+    assert.deepEqual(
+      reports.map(({ rule, severity }) => [rule, severity]),
+      [["require-compilation", "error"]],
+    );
+  }
+});
+
 const authored = (source) =>
   source.replace("make(a)", "useLookupKey(a)") +
   '\nfunction useLookupKey(input:string) { "use memo"; return make(input); }';

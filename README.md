@@ -112,11 +112,13 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-### v0.7.0 からの変更
+### v0.7.0 から v0.8.0 への更新
 
-設定変更は不要。同じプリセットを使い、旧版で報告が 0 件なら、`selective` に新しい検査はない。`forbid` は別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。消失の `--fix` は両方で使える。[公開アプリでの比較](docs/repair-comparison.md)と[両設定の検査内容](docs/selective-memo.md#設定と移行)も参照。
+設定変更は不要。既定は引き続き `selective`。同じ入力とプリセットで旧版の報告が 0 件なら、`selective` に新しい検査はない。`forbid` では別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。
 
-[`no-wide-memo-scope`](docs/memo-scope.md) は両設定で既定無効。遅いと分かった箇所を調べるときに明示的に有効にできる。報告が 0 件なら通常の修正は終了する。
+1. 更新前に `npx oxlint` の結果を控える。`devDependencies` の URL を [react-memo-lint-0.8.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.8.0/react-memo-lint-0.8.0.tgz) に変更し、依存関係をインストールしてロックファイルを更新する。
+2. `npx oxlint` で警告も含めて差分を確認する。`forbid` でも [`no-wide-memo-scope`](docs/memo-scope.md) は既定無効になった。引き続き検査する場合は明示的に有効にする。[両設定の検査内容](docs/selective-memo.md#設定と移行)と[公開アプリでの比較](docs/repair-comparison.md)も参照。
+3. メモ化の消失があれば、**両設定とも手で直す前に `npx oxlint --fix` を実行する。** 差分を確認し、エラーが残っても続けて `npx oxlint` で再検査する。[残った報告だけを手で直し](docs/selective-memo.md#直す順番)、型検査、テスト、ビルドを実行する。
 
 ### v0.6.1 以前からの設定変更
 
