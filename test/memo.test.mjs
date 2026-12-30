@@ -178,7 +178,7 @@ test("findings use listed kinds and say what was found, not how to fix it", () =
 test("one switch controls both the manual memo ban and migration advice", () => {
   const reports = oxlint(
     { "manual.tsx": sources["manual-memo.tsx"] },
-    {},
+    { manualMemoization: "forbid" },
     { "react-memo/no-manual-memoization": "off", "react-memo/memo-dependencies": "error" },
   );
   assert.ok(!reports.some((r) => r.rule === "no-manual-memoization"));
@@ -261,7 +261,7 @@ export function Card({a,b,c}) {
   return <div data-x={result} data-y={extra} />;
 }`,
     },
-    { contracts: { "ui#useItems": { returns: "unstable" } } },
+    { manualMemoization: "forbid", contracts: { "ui#useItems": { returns: "unstable" } } },
   );
   const steps = new Map();
   for (const { rule, message } of reports) {
@@ -298,15 +298,18 @@ test("keep what each hook reads and move independent calculations together", () 
         return <div>{result}</div>;
       }`;
   }
-  const reports = oxlint({
-    "before.tsx": panel(values + effect),
-    "after.tsx": panel(effect + values),
-    "mixed.tsx": panel(
-      values +
-        effect.replace("format(title)", "format(one)") +
-        "const [n] = useState(title ? format(two) : 0);",
-    ),
-  });
+  const reports = oxlint(
+    {
+      "before.tsx": panel(values + effect),
+      "after.tsx": panel(effect + values),
+      "mixed.tsx": panel(
+        values +
+          effect.replace("format(title)", "format(one)") +
+          "const [n] = useState(title ? format(two) : 0);",
+      ),
+    },
+    { manualMemoization: "forbid" },
+  );
   assert.deepEqual(
     reports.filter((r) => r.file === "after.tsx"),
     [],
@@ -334,7 +337,7 @@ test("keep what each hook reads and move independent calculations together", () 
 
 test("Oxlint reports the same findings at the same places", () => {
   const order = (a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b));
-  const reports = oxlint(sources, { contracts });
+  const reports = oxlint(sources, { contracts, manualMemoization: "forbid" });
   const first = reports.find(
     (m) => m.file === "hook-order.tsx" && m.rule === "no-dropped-memoization" && m.line === 12,
   );

@@ -2,16 +2,18 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、手動メモをやめて Compiler に任せられるようにする。
+React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。既定の [`selective`](docs/selective-memo.md) では、普段は計算や関数をそのまま書き、必要な場合だけ `useMemo` / `useCallback` を使う。
 
-- **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモ・opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
+> **`selective` でメモ化の消失が出たら、手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと、再計算の条件が広いまま報告が消え、後から `--fix` を実行しても狭くできない。[直す順番と例](docs/selective-memo.md#直す順番)
+
+- **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモの検査、opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
 
 Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 7.1 以上 8 未満。
 
 ## ファイル単体の解析 API
 
-v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。
+v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。消失の修正手順は既定の `selective` に従う。
 
 ```ts
 import { analyzeSource } from "react-memo-lint/analysis";
@@ -49,12 +51,13 @@ if (result.status === "ok") {
 
 `$schema` はエディタで補完や入力チェックを使うための任意の指定。省略しても Oxlint と Vite は設定の読み込み時に[同じスキーマ](react-memo.schema.json)で検証する。例えば `returns` に `"unstabel"` と書くと、該当する設定の位置と指定できる値を表示して停止する。
 
-| 項目          | 内容                                                                                        |
-| ------------- | ------------------------------------------------------------------------------------------- |
-| `directories` | コンパイルと検査の対象（必須）                                                              |
-| `tsconfig`    | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                         |
-| `aliases`     | import の別名                                                                               |
-| `contracts`   | ライブラリや自作 hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
+| 項目                | 内容                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------- |
+| `directories`       | コンパイルと検査の対象（必須）                                                              |
+| `manualMemoization` | [`"selective"`](docs/selective-memo.md)（既定）または `"forbid"`（手動メモを禁止）          |
+| `tsconfig`          | 型情報に使う tsconfig。配列で複数指定できる。既定は `tsconfig.json`                         |
+| `aliases`           | import の別名                                                                               |
+| `contracts`         | ライブラリや自作 hook の戻り値が安定か（[書き方](docs/memo-lint.md#require-hook-contract)） |
 
 ```ts
 // oxlint.config.mts（Vite+ では vite.config.ts の lint）
@@ -86,29 +89,43 @@ npx vite build
 
 Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`、`.cts` を対象とし、宣言ファイル（`.d.ts`、`.d.mts`、`.d.cts`）を除く。Oxlint のルール設定は Vite の検査に影響しない。
 
-- **Oxlint** はファイルごとにコンパイル候補を Compiler の処理結果と照合し、対象漏れを `require-compilation` として報告する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。[直す順番と手順](docs/memo-lint.md)も参照。
+- **Oxlint** はファイルごとにコンパイル候補を Compiler の処理結果と照合し、対象漏れを `require-compilation` として報告する。hook 名や大文字で始まる名前の関数は、JSX や hook 呼び出しがなくても候補になる。[直す順番と手順](docs/selective-memo.md#直す順番)も参照。
 - **Vite の変換時**は、実際に変換したコードのコンパイル失敗や、中間表現から検出した `no-dropped-memoization` などをその場で報告する。開発サーバー（`serve`）では HMR や Vitest の SSR 変換を含め、TypeScript を使った対象漏れの照合は行わない。
 - **Vite のビルド時**（`build`）は、さらに `buildEnd` で環境ごとに対象漏れを一括照合する。先行プラグインの変更を含む入力から tsconfig ごとに TypeScript Program を一度だけ作り、別ファイルから JSX で参照される関数も調べる。対象漏れがあれば `Unselected` としてビルドを止める。
-
-[`react-memo/no-wide-memo-scope`](docs/memo-scope.md) は、コンポーネントや hook の宣言を並べ替えたり、宣言時に `String()` などを使ったりして、キャッシュの条件が実際に減る場合にエラーを出す。警告を含めて第 1〜4 段が 0 件になったら、[第 5 段の提案](docs/memo-lint.md#no-wide-memo-scope)を `npx oxlint --fix` でまとめて適用し、`npx oxlint` で再検査する。
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
 ## ルールの設定と移行
 
-独自ルールは警告も含めて[第 1 段から順に](docs/memo-lint.md)直す。同じ段の報告はまとめて直してよい。修正後に再検査し、上の段の報告が増えたら戻す。0 件で終了し、同じ報告が 2 回直しても残ったら相談する。
+既定の `selective` では、メモ化が消えたときに宣言の移動、hook と計算の分離、`useMemo` / `useCallback` の候補を比較する。既にキャッシュがある箇所は条件が広いだけでは報告しない。`npx oxlint --fix` で検証できた修正を適用し、生成 JS が変わらず安全に外せる手動メモも削除する。[判定と直す順番](docs/selective-memo.md)を参照。
+
+手動メモの依存は `memo-dependencies`、Effect の依存は `exhaustive-deps` で検査する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は、どちらの設定でも維持する。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
-
-手動メモは禁止し、外すときの注意点も `no-manual-memoization` で報告する。`preserve-manual-memoization`、`memo-dependencies`、`use-memo` は既定で無効。移行中などに必要なルールは個別に有効化できる。
-
-```ts
-reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
-```
 
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
+
+### v0.6.1 からの更新
+
+**更新すると、既存の設定でも `manualMemoization` の省略時は `selective` になる。** 新しい既定を使う場合、設定項目の追加は不要。
+
+**手動メモの禁止を続ける場合**は、更新と同時に既存の `react-memo.config.json` に `"manualMemoization": "forbid"` を追加する。`directories` や `contracts` などはそのまま残す。
+
+```json
+{
+  "directories": ["src"],
+  "manualMemoization": "forbid"
+}
+```
+
+`forbid` では `useMemo`、`useCallback`、`React.memo` を禁止し、[`no-wide-memo-scope`](docs/memo-scope.md) も引き続き有効になる。[従来の手順](docs/memo-lint.md)に沿って直す。
+
+1. `devDependencies` の tarball URL とロックファイルを更新し、アプリ・テスト・Storybook のすべてで同じ `reactCompiler()` を使う。
+2. `npx oxlint` で更新前後の差分を確認する。`selective` では別名で import した Effect などの依存漏れが新たに報告される場合がある。手動メモ関連のルールを上書きしている場合は、[設定ごとの検査内容](docs/selective-memo.md#設定と移行)も確認する。
+3. `selective` では手で直す前に `npx oxlint --fix` を実行する。差分を確認し、`npx oxlint` で再検査して残った報告だけを手で直す。`forbid` では[従来の手順](docs/memo-lint.md)に従う。
+4. Oxlint、型検査、テスト、ビルドを再実行する。手動メモを外して型推論が変わった場合は変数に型を指定する。
 
 ### v0.6.0 から v0.6.1 への更新
 
@@ -118,7 +135,7 @@ reactMemoLint({ rules: { "react-memo/memo-dependencies": "error" } });
 
 ### v0.5.1 から v0.6.0 への更新
 
-`reactMemoLint()` で [`react-memo/no-wide-memo-scope`](docs/memo-scope.md) が既定でエラーになる。メモ化の範囲を狭められる箇所があると、これまで通っていた Oxlint や CI が更新後に失敗することがある。
+v0.6.0 の `reactMemoLint()` では [`react-memo/no-wide-memo-scope`](docs/memo-scope.md) が既定でエラーになる。メモ化の範囲を狭められる箇所があると、これまで通っていた Oxlint や CI が更新後に失敗することがある。
 
 1. `devDependencies` の URL を [react-memo-lint-0.6.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.6.0/react-memo-lint-0.6.0.tgz) に変更し、ロックファイルを更新する。
 2. `npx oxlint` を実行し、[診断に表示される手順](docs/memo-lint.md)に沿って、警告を含めて第 1〜4 段の報告を 0 件にする。

@@ -5,6 +5,7 @@ import Ajv from "ajv";
 import schema from "../react-memo.schema.json" with { type: "json" };
 
 export const configName = "react-memo.config.json";
+export const defaultManualMemoization = "selective";
 const validate = new Ajv({ ownProperties: true }).compile(schema);
 export const sourceExtensions = ["ts", "tsx", "mts", "cts"];
 export const declarationExtensions = ["ts", "mts", "cts"];
@@ -19,12 +20,15 @@ export interface Contract {
 export interface Project {
   root: string;
   directories: string[];
+  manualMemoization: "forbid" | "selective";
   aliases: Record<string, string>;
   contracts: Record<string, Contract>;
   tsconfig: string[];
 }
 type Config = Pick<Project, "directories"> &
-  Partial<Pick<Project, "aliases" | "contracts">> & { tsconfig?: string | string[] };
+  Partial<Pick<Project, "aliases" | "contracts" | "manualMemoization">> & {
+    tsconfig?: string | string[];
+  };
 const cache = new Map<string, { mtimeMs: number; project: Project }>();
 
 function read(path: string): Project {
@@ -46,6 +50,7 @@ function read(path: string): Project {
   const project = {
     root,
     directories: config.directories,
+    manualMemoization: config.manualMemoization ?? defaultManualMemoization,
     tsconfig: [config.tsconfig ?? "tsconfig.json"].flat().map((file) => join(root, file)),
     contracts: config.contracts ?? {},
     aliases: Object.fromEntries(

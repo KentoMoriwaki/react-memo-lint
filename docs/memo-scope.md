@@ -1,6 +1,6 @@
 # no-wide-memo-scope
 
-`reactMemoLint()` で既定で有効になる Oxlint のエラー。コンポーネントや hook の中で、一緒にキャッシュされる計算を分ける。修正後のソースを React Compiler に渡し、条件が減ったことを確認できた関数にだけ、1 件ずつ報告する。条件数の上限は設けていない。Vite の検査には影響しない。
+`"manualMemoization": "forbid"` を指定したときに `reactMemoLint()` が有効にする Oxlint のエラー。既定の [`selective`](selective-memo.md) では無効。コンポーネントや hook の中で、一緒にキャッシュされる計算を分ける。修正後のソースを React Compiler に渡し、条件が減ったことを確認できた関数にだけ、1 件ずつ報告する。条件数の上限は設けていない。Vite の検査には影響しない。
 
 ## 使い方
 

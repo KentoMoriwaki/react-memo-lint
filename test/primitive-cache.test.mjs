@@ -6,8 +6,9 @@ import { compileSource } from "../dist/compile.js";
 
 // Run only the fixed examples below. Keep one cache across calls and return
 // JSX props so we can observe callback identity independently of React.
-function example(params, body) {
-  const source = `import { fmt, calc, close } from "./lib";
+function example(params, body, format = (a) => (a == null ? a : a.trim())) {
+  const source = `import { useMemo } from "react";
+    import { fmt, calc, close } from "./lib";
     export function Panel({${params}}) {
       ${body}
     }`;
@@ -33,7 +34,7 @@ function example(params, body) {
     (_, props) => props,
     (a) => {
       calls.fmt++;
-      return a == null ? a : a.trim();
+      return format(a);
     },
     (key) => {
       calls.calc++;
@@ -147,6 +148,7 @@ test("an 18-input outer guard can forward a callback from a 4-input inner guard"
     ["fmt(a)", "key", "key", false],
     ["fmt(a)", "key", "String(key)", false],
     ["String(fmt(a))", "key", "key", true],
+    ["useMemo(() => fmt(a), [a])", "key", "key", true],
     ["`${fmt(a)}`", "key", "key", true],
     ["fmt(a)", "String(key)", "key", true],
   ]) {
@@ -223,7 +225,7 @@ test("changing the value can free an intervening comparison without moving it", 
   }
 });
 
-test("a primitive declaration fixes both kinds of unfrozen values before moving or extracting", () => {
+test("primitive declarations still split guards but standalone analysis gives selective advice", () => {
   function panel(declarations) {
     const source = `import { useState } from "react";
       import { fmt, calc, read } from "./lib";
@@ -234,16 +236,13 @@ test("a primitive declaration fixes both kinds of unfrozen values before moving 
       }`;
     return analyzeSource("panel.tsx", source).functions[0];
   }
-  for (const [initial, fallback] of [
-    ["0", "hook の後に移して"],
-    ["read(key)", '"use memo"'],
-  ]) {
+  for (const initial of ["0", "read(key)"]) {
     const hook = `const [b] = useState(${initial});`;
     const before = panel(`const key = fmt(a); ${hook}`);
     assert.equal(before.dropped.length, 1);
     const { message } = before.dropped[0];
-    assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
-    assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+    assert.doesNotMatch(message, /String\(\)|Number\(\)|Boolean\(\)/);
+    assert.match(message, /selective-memo\.md/);
 
     for (const declaration of [
       "const key = String(fmt(a));",
@@ -278,6 +277,42 @@ test("extracting just one intermediate can introduce a dropped scope", () => {
   assert.deepEqual(dropped(value + "const key = fmt(a);"), []);
   const extracted = dropped(value + hook, helper);
   assert.equal(extracted.length, 1);
-  assert.match(extracted[0].message, /value.*useKey[^]*hook の後に移して/);
+  assert.match(extracted[0].message, /value.*useKey[^]*子コンポーネント/);
   assert.deepEqual(dropped(hook + value, helper), []);
+});
+
+test("type-preserving conversions and useMemo cache both sides of the same boundary", () => {
+  for (const [kind, format] of [
+    ["String", (a) => a.trim()],
+    ["Number", (a) => Number(a)],
+    ["Boolean", (a) => a.trim() === "1"],
+  ]) {
+    const traces = [];
+    for (const expr of [`${kind}(fmt(a))`, "useMemo(() => fmt(a), [a])"]) {
+      const { render, calls, row } = example(
+        "a,b",
+        `
+        const key = ${expr};
+        const x = calc(key, b);
+        return <div x={x} />;
+      `,
+        format,
+      );
+      assert.deepEqual(row("x").deps, ["b", "key"]);
+      const trace = [];
+      for (const [a, b] of [
+        ["1", 1],
+        ["1", 2],
+        ["1", 2],
+        [" 1", 2],
+        ["2", 2],
+      ]) {
+        assert.equal(render({ a, b }).x, format(a));
+        trace.push({ ...calls });
+      }
+      assert.deepEqual(calls, { fmt: 3, calc: 3 });
+      traces.push(trace);
+    }
+    assert.deepEqual(traces[0], traces[1], kind);
+  }
 });

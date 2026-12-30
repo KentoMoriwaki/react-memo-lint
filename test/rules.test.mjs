@@ -28,7 +28,7 @@ function check(name, valid, invalid) {
   tester.run(name, rules[name], { valid: valid.map(fixture), invalid });
 }
 
-test("the preset uses canonical rule names and leaves manual memo maintenance opt-in", () => {
+test("the default preset uses canonical rule names and checks manual memo dependencies", () => {
   withProject({ "app.tsx": "export const x = 1;" }, {}, (root) => {
     const { rules: preset } = reactMemoLint({ root });
     for (const name of [
@@ -44,11 +44,11 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
     }
     for (const name of ["memo-dependencies", "preserve-manual-memoization", "use-memo"]) {
       assert.ok(Object.hasOwn(plugin.rules, name));
-      assert.ok(!Object.hasOwn(preset, "react-memo/" + name));
+      assert.equal(preset["react-memo/" + name], "error");
     }
     for (const name of [
       "no-dropped-memoization",
-      "no-wide-memo-scope",
+      "no-redundant-memoization",
       "require-hook-destructuring",
       "no-unstable-hook-input",
       "no-manual-memoization",
@@ -63,9 +63,10 @@ test("the preset uses canonical rule names and leaves manual memo maintenance op
   });
 });
 
-test("manual memo advice is reported once at each call, including aliases", () => {
-  const reports = oxlint({
-    "alias.tsx": `import React, { useMemo as cache } from "react";
+test("forbid reports manual memo advice once at each call, including aliases", () => {
+  const reports = oxlint(
+    {
+      "alias.tsx": `import React, { useMemo as cache } from "react";
 const { memo: wrap } = React;
 const make = cache;
 export function Example() {
@@ -76,7 +77,9 @@ export function Example() {
 export const Wrapped = wrap(Example, same);
 export const Other = React.memo(Example, same);
 function local(cache) { return cache(() => new Set(), []); }`,
-  })
+    },
+    { manualMemoization: "forbid" },
+  )
     .filter((m) => m.rule === "no-manual-memoization")
     .sort((a, b) => a.line - b.line);
   assert.deepEqual(

@@ -22,6 +22,9 @@ const primitive =
 const declaration =
   "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
 
+const hookDeclaration =
+  "hook の順序を保ち、宣言後にしか使わない関数は宣言の後に移してください。先の hook に渡す onError などが後の値を読む場合は、その値を使う処理だけを宣言後の関数に移せるか確認してください。";
+
 const fixes: Record<string, string> = {
   "library-hook":
     "実装を確認し、示されたキーで react-memo.config.json の contracts に契約を追加してください。",
@@ -46,7 +49,7 @@ const fixes: Record<string, string> = {
   "ref-across-hooks": "ref と、それを直接使う処理を同じ hook に移してください。",
   "use-in-expression": "条件を保ったまま use() の結果を変数に取り出してください。",
   "use-in-loop": "ループの処理を子コンポーネントに分け、そこで use() を呼んでください。",
-  "hoisted-hook-value": "hook 同士の順序を保ってください。" + declaration,
+  "hoisted-hook-value": hookDeclaration,
   "hoisted-declaration": declaration,
   "unfrozen-across-hooks":
     primitive +
@@ -64,10 +67,34 @@ const fixes: Record<string, string> = {
     "まず必要な値だけを返し、参照全体が必要なら処理を子コンポーネントに移してください。",
 };
 
-export function withRepair(rule: RepairRule, message: string, kind?: string) {
-  const fix = kind && fixes[kind];
+const selectiveFixes: Record<string, string> = {
+  "ref-across-hooks":
+    "ref の作成と ref を操作するイベント処理を専用の hook に集め、呼び出し側には必要なハンドラだけを返してください。ref.current は依存に入れません。",
+  unexplained:
+    "報告範囲の hook は単独で呼び出し、既定値の選択や加工はその後に分けてください。引数の rest は必要な項目だけに絞り、まだ残る場合は計算と表示を子コンポーネントに分けてください。",
+  "memo-extra-dependency": "余分な依存を除き、意図した挙動を確認してください。",
+  "memo-missing-dependency": "依存を補い、最新値を使う挙動を確認してください。",
+  "unfrozen-across-hooks":
+    "自動修正案がない場合は、描画に依存しない純粋な計算をコンポーネントの外に出すか、計算と利用箇所を別の hook や子コンポーネントにまとめてください。",
+  "unfrozen-hook-input":
+    "自動修正案がない場合は、hook に渡す値を絞るか、計算を専用の hook に切り出してください。",
+};
+
+export const fixFirst =
+  "手で直す前に `npx oxlint --fix` を実行し、続けて `npx oxlint` で再検査してください。残った報告だけを手で直してください。";
+
+export const fixDroppedFirst =
+  fixFirst + "\n先に宣言を移すと、再計算の条件が広いまま報告が消えることがあります。";
+
+export function withRepair(rule: RepairRule, message: string, kind?: string, selective = false) {
+  const fix = kind && ((selective && selectiveFixes[kind]) || fixes[kind]);
   // Start at the rule so the stage order and recheck instructions are visible.
-  const guide = "node_modules/react-memo-lint/docs/memo-lint.md#" + rule;
+  const guide =
+    "node_modules/react-memo-lint/docs/" +
+    (selective && (rule === "no-dropped-memoization" || kind?.startsWith("memo-"))
+      ? "selective-memo.md"
+      : "memo-lint.md#" + rule);
   const detail = fix ? message + "\n" + fix : message;
-  return `${detail}\n[手順 ${steps[rule]}] 修正前に読む → ${guide}`;
+  const action = selective && rule === "no-dropped-memoization" ? "詳しい手順" : "修正前に読む";
+  return `${detail}\n[手順 ${steps[rule]}] ${action} → ${guide}`;
 }

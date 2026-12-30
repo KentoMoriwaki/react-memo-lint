@@ -6,12 +6,13 @@ import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
 import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
-import { withRepair } from "../repair.js";
+import { fixDroppedFirst, fixFirst, withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
-import { RULES } from "./memo-lint.js";
-import { analyze } from "./analyze.js";
+import { plan } from "../selective/plan.js";
+import { RULES, type Finding } from "./memo-lint.js";
+import { analyze, repairMessage } from "./analyze.js";
 
 // Oxlint can only report positions in the current text. Vite also correlates
 // targets in other modules once both sources have actually been transformed.
@@ -20,7 +21,7 @@ export function selectionFindings(program: Program, file: string, events: EventL
     (target) => target.file === file && !target.optOut,
   );
   return unselectedTargets(targets, new Map([[file, events]])).map(({ name, line, column }) => ({
-    rule: "require-compilation",
+    rule: "require-compilation" as const,
     kind: hookName(name) ? "hook-not-compiled" : "not-selected",
     file,
     loc: { line, column },
@@ -41,7 +42,7 @@ const analysis = perText<{
   const result = compileSource(file, text, { memoIr: true, sourcemap: true });
   return {
     compilation: new WeakRef(result),
-    findings: analyze(file, text, result, findProject(dirname(file))),
+    findings: analyze(file, text, result, findProject(dirname(file)), { deferDropAdvice: true }),
     locations: result.events.map(({ fnLoc }) => ({ fnLoc })),
   };
 });
@@ -57,21 +58,91 @@ function findings(context: Context, rule: string) {
   ));
 }
 
+const selectivePlan = perText((filename, text, context) => {
+  const file = resolve(filename);
+  const project = findProject(dirname(file));
+  if (project?.manualMemoization !== "selective") return;
+  const { findings, compilation } = analysis(context);
+  if (
+    !findings.some((f) => f.rule === "no-dropped-memoization") &&
+    !/useMemo|useCallback/.test(text)
+  )
+    return;
+  const tips = new Map<Finding, string>();
+  const edit = plan(file, text, project, compilation.deref(), findings, tips);
+  return { edit, tips };
+});
+
+const redundantMemoization: CreateRule = {
+  meta: { type: "problem", schema: [], fixable: "code" },
+  create(context) {
+    return {
+      Program(node) {
+        const edit = selectivePlan(context)?.edit;
+        if (edit?.kind !== "remove") return;
+        context.report({
+          node,
+          loc: edit.loc,
+          message: fixFirst + "\n" + edit.message,
+          fix: (fixer) => fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source),
+        });
+      },
+    };
+  },
+};
+
+function dropMessage(
+  finding: Finding,
+  result: NonNullable<ReturnType<typeof selectivePlan>>,
+  primary: boolean,
+) {
+  const { edit, tips } = result;
+  if (!edit) {
+    const tip = tips.get(finding);
+    return (tip ? tip + "\n" : "") + repairMessage(finding, true);
+  }
+  // One edit covers the file. A sibling report may disappear as a result,
+  // so defer its manual instructions until the user checks the new text.
+  const preview = primary ? edit.message + "\n" : "";
+  return withRepair(
+    "no-dropped-memoization",
+    fixDroppedFirst + "\n" + preview + finding.message,
+    undefined,
+    true,
+  );
+}
+
 function memoRule(rule: string): CreateRule {
   return {
-    meta: { type: "problem", schema: [] },
+    meta: {
+      type: "problem",
+      schema: [],
+      fixable: rule === "no-dropped-memoization" ? "code" : undefined,
+    },
     create(context) {
       return {
         Program(node) {
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
+            const selective =
+              rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
+            const edit = selective?.edit;
+            const primary =
+              edit?.kind === "restore" &&
+              edit.loc.line === finding.loc?.line &&
+              edit.loc.column === finding.loc.column;
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message:
-                rule === "require-compilation"
+              message: selective
+                ? dropMessage(finding, selective, primary)
+                : rule === "require-compilation"
                   ? withRepair(rule, finding.message, finding.kind)
                   : finding.message,
+              fix: primary
+                ? (fixer) =>
+                    fixer.replaceTextRange([0, context.sourceCode.text.length], edit.source)
+                : undefined,
             });
           }
         },
@@ -128,4 +199,5 @@ const wideMemoScope: CreateRule = {
 export const memoRules = {
   ...Object.fromEntries(Object.keys(RULES).map((name) => [name, memoRule(name)])),
   "no-wide-memo-scope": wideMemoScope,
+  "no-redundant-memoization": redundantMemoization,
 };

@@ -73,6 +73,7 @@ export function statements(fn: Fn) {
       declarations,
       reads,
       hook,
+      writes,
       names,
       movable,
       leading,
