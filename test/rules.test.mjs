@@ -6,7 +6,7 @@ import { describe, it, test } from "node:test";
 import { RuleTester } from "oxlint/plugins-dev";
 import * as ts from "typescript/sync";
 import { classifyEvent, compileSource, unselectedTargets } from "../dist/compile.js";
-import { programFor } from "../dist/types.js";
+import { programFor, withTrialProgram } from "../dist/types.js";
 import { targetsIn } from "../dist/inventory.js";
 import { perText } from "../dist/per-text.js";
 import { rules } from "../dist/rules.js";
@@ -329,6 +329,12 @@ test("native snapshots reuse unchanged text and keep unsaved edits when a file i
         program.getSourceFile(view).statements[1].declarationList.declarations[0].initializer;
       return program.getProject().checker.getTypeAtLocation(value).flags;
     }
+    assert.ok(copyType() & ts.TypeFlags.StringLike);
+    withTrialProgram(data, "export const value = false;", (trial) => {
+      assert.equal(trial.getSourceFile(data).text, "export const value = false;");
+      assert.equal(trial.getSourceFile(view).text, code);
+    });
+    assert.equal(programFor(view, code), added);
     assert.ok(copyType() & ts.TypeFlags.StringLike);
     const updated = programFor(data, "export const value = 42;");
     assert.equal(updated.id, first.id);

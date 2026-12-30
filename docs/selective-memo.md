@@ -1,6 +1,11 @@
-# 必要な手動メモだけを残す
+# メモ化が消えたときの直し方
 
-普段は計算や関数をそのまま書く。Compiler がメモ化をやめたら、Oxlint が修正候補を再コンパイルし、再計算の条件を比較する。既にキャッシュがある箇所には、条件が広くても手動メモを追加しない。
+普段は計算や関数をそのまま書く。どちらの設定でも、Compiler がメモ化をやめたときだけ、Oxlint が修正候補を再コンパイルして再計算の条件を比較する。既にあるキャッシュの条件が広いだけなら、遅いと分かった箇所を人が調べる。
+
+| 設定                | 宣言移動や hook と計算の分離で十分な場合 | 計算に専用のキャッシュを作る場合                 |
+| ------------------- | ---------------------------------------- | ------------------------------------------------ |
+| `selective`（既定） | そのまま移動・分離                       | `useMemo` / `useCallback`                        |
+| `forbid`            | そのまま移動・分離                       | 引数で入力を渡す `"use memo"` 付きの custom hook |
 
 ## 直す順番
 
@@ -19,32 +24,24 @@ npx oxlint
 
 ## 設定と移行
 
-`react-memo.config.json` で `manualMemoization` を省略すると `selective` になる。v0.6.1 から更新した場合も同じ。次の設定だけで始められる。
-
-```json
-{
-  "directories": ["src"]
-}
-```
-
-手動メモの禁止を続ける場合は、既存の設定に `"manualMemoization": "forbid"` を追加する。[更新手順](../README.md#v061-から-v070-への更新)と [禁止を続ける場合の直し方](memo-lint.md)を参照。
+`react-memo.config.json` で `manualMemoization` を省略すると `selective` になる。手動メモを禁止する場合は `"manualMemoization": "forbid"` を指定する。
 
 アプリ・テスト・Storybook のすべてで、同じ入力を同梱の `reactCompiler()` に通すことが前提。Compiler を通さない実行環境では、手動メモを外すと参照や実行回数が変わり得る。設定は Compiler の変換オプションに影響しない。
 
-| 検査                                                           | `selective`（省略時）                         | `forbid`                                      |
-| -------------------------------------------------------------- | --------------------------------------------- | --------------------------------------------- |
-| `no-manual-memoization`                                        | `React.memo` を禁止                           | `useMemo`、`useCallback`、`React.memo` を禁止 |
-| `no-dropped-memoization`                                       | エラー。検証できた修正を提案                  | エラー                                        |
-| `no-wide-memo-scope`                                           | 無効                                          | エラー                                        |
-| `no-redundant-memoization`                                     | 生成 JS を保って外せる手動メモを報告          | 無効                                          |
-| `memo-dependencies`、`preserve-manual-memoization`、`use-memo` | エラー                                        | 無効                                          |
-| `exhaustive-deps`                                              | 手動メモを除外し、Effect の依存漏れなどを検査 | 通常の検査                                    |
+| 検査                                                           | `selective`                             | `forbid`                                         |
+| -------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
+| `no-dropped-memoization`                                       | エラー。検証できた案を自動修正          | 同左                                             |
+| [`no-wide-memo-scope`](memo-scope.md)                          | 既定無効                                | 同左                                             |
+| `exhaustive-deps`                                              | Effect などの依存を検査。手動メモは除外 | 同左                                             |
+| `no-manual-memoization`                                        | `React.memo` を禁止                     | `React.memo` と `useMemo` / `useCallback` を禁止 |
+| 生成 JS が変わらず安全に外せる手動メモ                         | `no-redundant-memoization` で削除       | 禁止の報告で削除。重複報告しない                 |
+| `memo-dependencies`、`preserve-manual-memoization`、`use-memo` | 残す手動メモの依存や使い方を検査        | 禁止するので無効                                 |
 
 どちらも `no-bailout`、`require-compilation`、opt-out と抑制の禁止を維持する。手動メモや依存のルールを個別に上書きしている場合は、プリセットと競合しないか確認する。別プラグインで通常の `exhaustive-deps` を重ねると、Compiler が保持するオブジェクトにも手動メモを求めることがある。
 
 `useEffect`、`useLayoutEffect`、`useInsertionEffect`、`useImperativeHandle` は依存を検査する。独自の Effect 用 hook は Oxlint の `react-memo/exhaustive-deps` の `additionalHooks` で登録する。
 
-切り替える前後で同じファイルに対して `npx oxlint` を実行し、警告も含めた差分を見る。既に手動メモがなくても、別名で import した Effect や `useInsertionEffect` の依存漏れが初めて報告されることがある。例えば次の `id` の漏れは `--fix` で変更しない。`id` ごとに再同期するなら `[id]` にし、初回だけの処理なら同期対象とイベント処理を分ける。
+v0.7.0 の `forbid` から更新すると、別名で import した Effect や `useInsertionEffect` の依存漏れが初めて報告されることがある。例えば次の `id` の漏れは `--fix` で変更しない。`id` ごとに再同期するなら `[id]` にし、初回だけの処理なら同期対象とイベント処理を分ける。
 
 ```tsx
 import { useEffect as observe } from "react";
@@ -64,7 +61,9 @@ const result = calc(key, b);
 return <div>{result}</div>;
 ```
 
-この例では、`key` を `useState` の後に移すと、消失は直っても `b` が変わるたびに `make(a)` まで実行される。先に `npx oxlint --fix` を実行すると次の形になり、`make` の比較条件は `[a]`、`calc` は `[b, key]` になる。
+ここでは `a` は文字列とする。`key` を `useState` の後に移すと、消失は直っても `b` が変わるたびに `make(a)` まで実行される。先に `npx oxlint --fix` を実行すると、どちらも `make` の比較条件は `[a]`、`calc` は `[b, key]` になる。
+
+**`selective`**
 
 ```tsx
 const key = useMemo(() => make(a), [a]);
@@ -73,7 +72,25 @@ const result = calc(key, b);
 return <div>{result}</div>;
 ```
 
-- hook をまたぐ値について、独立した hook の後への宣言移動と、関数直下の `const` の初期値を包む案を試す。関数式は `useCallback`、ほかは `useMemo` を使う。早期 return の後には hook を追加しない。手前で完了したループは、それだけでは修正を妨げない。依存の初期化前の読み出しも避ける。
+**`forbid`**
+
+```tsx
+const key = useKey(a);
+const [b] = useState(0);
+const result = calc(key, b);
+return <div>{result}</div>;
+
+// モジュール直下
+function useKey(a: string) {
+  "use memo";
+  return make(a);
+}
+```
+
+`useKey` はレンダーごとに呼ばれる。キャッシュされるのはその中の計算。`"use memo"` の指定だけではキャッシュの有無は分からないので、新しい hook の戻り値の比較条件を生成コードから読み、呼び出し側の `key` に対応付ける。こうすると宣言を移す案とも同じ基準で比較できる。
+
+- 独立した hook の後への宣言移動と、関数直下の `const` の初期値を専用の hook で計算する案を試す。早期 return の後には hook を追加しない。手前で完了したループは、それだけでは修正を妨げない。依存の初期化前の読み出しも避ける。
+- `selective` は関数式を `useCallback`、ほかを `useMemo` で包む。`forbid` は単一の変数への代入で、計算や関数をモジュール直下に移せる場合に限り custom hook を作る。呼び出し元のローカル変数は引数にし、型を TypeScript から取得する。型が `any` の入力は `unknown` で試す。最も狭い案でファイルの型エラーが増える場合は、広い案に切り替えずに報告を残す。`this` や `arguments` など、移すと参照先が変わり得る式も見送る。
 - hook と計算が同じ式なら、先頭で必ず評価される hook の呼び出しを取り出す。例えば `return useRows() ?? []` を `const rowsResult = useRows(); return rowsResult ?? []` にできる。途中の条件や getter を飛び越えない。
 - ファイル全体を再コンパイルする。消失が減り、対象のキャッシュを生成コードで確認でき、追跡できた既存の宣言のキャッシュが消えず依存元も増えない案を残す。コンパイル結果の成否、Compiler の lint、消失などの診断、コメントも照合する。
 - 同じ関数直下の宣言を対応付け、比較条件をたどって props や hook の戻り値などの依存元に展開する。候補間で比較できる宣言ごとに集合の包含関係を調べ、同じなら対象の直接の比較条件も比べる。条件が同じなら移動を優先する。どの案も他の全案と同じかそれ以上に狭いと確認できなければ自動修正しない。
@@ -86,6 +103,8 @@ return <div>{result}</div>;
 生成 JS の実行テスト（リポジトリの `test/primitive-cache.test.mjs`）では、初回、`b` だけ変更、同じ入力、`a` を変えて同じ加工結果、加工結果も変更、の順に呼び出す。3 種とも、両案で加工と利用の実行は各 3 回。文字列の例では別の入力だけが変化したときのコールバックの同一性も確認している。この比較から、任意の式の同等性は推論しない。とくに `null` や `undefined`、オブジェクトの変換は値そのものを変え得る。
 
 ## 余分な手動メモを外す条件
+
+両設定で同じ削除を試す。外せなかった場合、`selective` なら依存と使い方が正しい手動メモを残せる。`forbid` では禁止の報告が残るので、[保持する期間と依存の意図](memo-lint.md#no-manual-memoization)を確認して外す。外して消失が出た場合は、また `--fix` から始める。
 
 同じファイル・同じ Compiler でラッパーを一つ外し、ソースマップを除く生成 JS が全文一致することを求める。依存配列が同じでも、別の計算とキャッシュが統合される場合は残す。Effect の依存として使う変数は、外すとソース上の依存ルールに抵触し得るので残す。
 

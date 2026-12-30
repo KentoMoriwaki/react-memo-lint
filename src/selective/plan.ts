@@ -5,7 +5,8 @@ import type { Finding } from "../memo-lint/memo-lint.js";
 import type { Project } from "../project.js";
 import { apply, type Edit } from "./edits.js";
 import { removals } from "./remove.js";
-import { guards, noWider, observe, preserves, proposals } from "./restore.js";
+import { typeChecks } from "./extract.js";
+import { withHookResult, guards, noWider, observe, preserves, proposals } from "./restore.js";
 
 function state(
   file: string,
@@ -28,7 +29,7 @@ function state(
 }
 type State = ReturnType<typeof state>;
 
-function trial(current: State, edits: Edit[], removing: boolean) {
+function trial(current: State, edits: Edit[], removing: boolean, hook?: string) {
   const { file, source, compilation, project } = current;
   const text = apply(source, edits);
   // Most rejected removals already differ in JS. Avoid materializing
@@ -38,9 +39,20 @@ function trial(current: State, edits: Edit[], removing: boolean) {
   if (
     !result.code ||
     (result.code === compilation.code) !== removing ||
-    result.events.length !== compilation.events.length
+    result.events.length !== compilation.events.length + (hook ? 1 : 0)
   )
     return;
+  // Extraction appends exactly one new top-level hook after all existing
+  // functions. All original outcomes still have to match individually.
+  if (hook) {
+    const extra = result.events.at(-1);
+    if (
+      extra?.kind !== "CompileSuccess" ||
+      extra.fnName !== hook ||
+      !text.startsWith("function " + hook + "(", extra.fnLoc.start.index)
+    )
+      return;
+  }
   // An import edit shifts all functions. Compare outcomes at the translated
   // starts, not just the number of functions which still compile.
   const ordered = edits.toSorted((a, b) => b.start - a.start);
@@ -118,15 +130,15 @@ function restore(current: State, tips?: Guidance) {
       );
       continue;
     }
-    const choices = proposals(source, before, finding);
+    const choices = proposals(file, source, before, finding, current.project.manualMemoization);
     if (!choices?.options.length) continue;
     const { name, options } = choices;
     const old = guards(before);
     const verified: { next: State; rows: typeof old; option: (typeof options)[number] }[] = [];
     for (const option of options) {
-      const next = trial(current, option.edits, false);
+      const next = trial(current, option.edits, false, option.hook);
       if (!next) continue;
-      const after = observe(
+      let after = observe(
         file,
         next.source,
         next.compilation,
@@ -134,6 +146,18 @@ function restore(current: State, tips?: Guidance) {
         next.ast,
       );
       if (!after) continue;
+      if (option.hook) {
+        const hook = observe(
+          file,
+          next.source,
+          next.compilation,
+          next.compilation.events.at(-1)!.fnLoc!.start.index,
+          next.ast,
+        );
+        if (!hook) continue;
+        after = withHookResult(after, name, hook);
+        if (!after) continue;
+      }
       const rows = guards(after, name === "return");
       if (!rows.has(name) || !preserves(old, rows)) continue;
       if (next.drops.some((d) => d.function === finding.function && d.facts?.value?.name === name))
@@ -153,6 +177,17 @@ function restore(current: State, tips?: Guidance) {
         verified.length
           ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
           : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
+      );
+      continue;
+    }
+    // A wider move would hide this drop permanently. If the narrow hook
+    // cannot be typed safely, leave the choice to the author.
+    if (best.option.hook && !typeChecks(file, source, best.next.source)) {
+      tips?.set(
+        finding,
+        '計算を "use memo" 付きの ' +
+          best.option.hook +
+          " に分けると型エラーが増えます。引数と戻り値の型や、関数内だけで使える型を確認してください。",
       );
       continue;
     }

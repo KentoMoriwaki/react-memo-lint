@@ -9,6 +9,7 @@ import { check } from "../dist/memo-scope/check.js";
 
 const file = "scope-example.tsx";
 const imports = 'import {build, finish, useData} from "lib";\n';
+const wide = { "react-memo/no-wide-memo-scope": "error" };
 const orderOnly = { orderOnly: true };
 
 function component(body) {
@@ -353,14 +354,14 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
     .replaceAll("\n", "\r\n");
   withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
     const read = () => readFileSync(join(root, "src", file), "utf8");
-    const before = runOxlint(root).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
+    const before = runOxlint(root, wide).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
     assert.equal(before.length, 2);
     assert.ok(before.every((d) => d.severity === "error" && d.message.includes("--fix")));
     assert.match(before[0].message, /token.*2→1/);
     assert.match(before[1].message, /item.*3→2/);
-    runOxlint(root, { "react-memo/no-wide-memo-scope": "off" }, true);
+    assert.deepEqual(runOxlint(root, {}, true).diagnostics, []);
     assert.equal(read(), source);
-    runOxlint(root, {}, true);
+    runOxlint(root, wide, true);
     const fixed = read();
     assert.equal(
       fixed,
@@ -374,8 +375,8 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
           "const result = finish(item,b);\r\n  // 説明\r\n  const extra = build(c); // 補足",
         ),
     );
-    assert.deepEqual(runOxlint(root).diagnostics, []);
-    runOxlint(root, {}, true);
+    assert.deepEqual(runOxlint(root, wide).diagnostics, []);
+    runOxlint(root, wide, true);
     assert.equal(read(), fixed);
   });
 });
@@ -394,7 +395,7 @@ export function Card({a,b,c}) {
   return <div data-x={result} data-y={extra} data-z={data} />;
 }`;
   withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
-    const lint = () => runOxlint(root).diagnostics;
+    const lint = () => runOxlint(root, wide).diagnostics;
     const steps = (reports) => reports.map((r) => r.message.match(/\[手順 ([\d.]+)\]/)?.[1]).sort();
     const reports = lint();
     assert.deepEqual(steps(reports), ["1.4", "4.2", "5"]);
@@ -424,7 +425,7 @@ export function Card({a,b,c}) {
         .replace("log(value), [value]", "log(build(b)), [b]"),
     );
     assert.deepEqual(steps(lint()), ["5"]);
-    runOxlint(root, {}, true);
+    runOxlint(root, wide, true);
     assert.deepEqual(lint(), []);
   });
 });
@@ -440,7 +441,7 @@ test("Oxlint skips failed and dropped functions even when their rules are off", 
   const failed = good.replace("Card", "Failed").replace("const item", "a.x=1; const item");
   const prefix = imports + 'import {useState} from "react";\n' + dropped + "\n" + failed + "\n";
   withProject({ [file]: prefix + good }, { manualMemoization: "forbid" }, (root) => {
-    const { diagnostics } = runOxlint(root);
+    const { diagnostics } = runOxlint(root, wide);
     assert.ok(diagnostics.some((d) => d.rule === "no-dropped-memoization"));
     assert.ok(diagnostics.some((d) => d.rule === "no-bailout"));
     const scopes = diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
@@ -448,7 +449,7 @@ test("Oxlint skips failed and dropped functions even when their rules are off", 
     assert.match(scopes[0].message, /Card/);
     runOxlint(
       root,
-      { "react-memo/no-dropped-memoization": "off", "react-memo/no-bailout": "off" },
+      { ...wide, "react-memo/no-dropped-memoization": "off", "react-memo/no-bailout": "off" },
       true,
     );
     const fixed = readFileSync(join(root, "src", file), "utf8");

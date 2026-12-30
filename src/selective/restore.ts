@@ -5,6 +5,8 @@ import { candidates, conditions, rewrite, type Observed } from "../memo-scope/ch
 import type { Fn, Statement } from "../memo-scope/graph.js";
 import type { Compilation } from "../compile.js";
 import type { Finding } from "../memo-lint/memo-lint.js";
+import type { Project } from "../project.js";
+import { extract } from "./extract.js";
 import { reactImport, type Edit } from "./edits.js";
 
 function hookReference(fn: Fn, hook: string, source: string) {
@@ -64,9 +66,21 @@ function hiddenHooks({ fn, st }: Observed) {
   return unsafe;
 }
 
-// Only wrap unconditional, single const initializers. A dependency array
-// reads every entry eagerly, even for a callback that runs much later.
-function wrap(source: string, { fn }: Observed, target: Statement) {
+interface Option {
+  edits: Edit[];
+  label: string;
+  hook?: string;
+}
+
+// Only wrap unconditional, single const initializers. Both hook arguments
+// and dependency arrays read inputs eagerly, even for a deferred callback.
+function wrap(
+  file: string,
+  source: string,
+  { fn }: Observed,
+  target: Statement,
+  mode: Project["manualMemoization"],
+): Option | undefined {
   if (!target.movable || target.declarations.length !== 1) return;
   // A completed loop before the declaration is harmless. Only a return
   // from this function can bypass an otherwise top-level hook.
@@ -95,6 +109,7 @@ function wrap(source: string, { fn }: Observed, target: Statement) {
     const b = fn.scope.getBinding(name);
     if (!b?.constant || b.identifier.start! >= target.start) return;
   }
+  if (mode === "forbid") return extract(file, source, fn, target);
   const hook = t.isFunction(init) ? "useCallback" : "useMemo";
   const use = hookReference(fn, hook, source);
   if (!use) return;
@@ -167,6 +182,20 @@ export function observe(
   })[0]?.observe();
 }
 
+// A custom hook call is not itself guarded. Project the observed cache of
+// its return onto the caller's declaration before expanding dependencies.
+// Parameter names and arguments correspond one-to-one by construction.
+export function withHookResult(
+  caller: Observed,
+  name: string,
+  hook: Observed,
+): Observed | undefined {
+  const id = caller.fn.scope.getBinding(name)?.identifier;
+  const returns = hook.rows.filter((row) => row.name === "return");
+  if (!id || returns.length !== 1) return;
+  return { ...caller, rows: [...caller.rows, { ...returns[0], name, start: id.start! }] };
+}
+
 // Track the same top-level bindings even if the generated guard IDs,
 // statement order, source offsets or value/function classification change.
 export function guards(observation: Observed, includeReturn = false) {
@@ -214,7 +243,11 @@ function firstHook(expr: NodePath): NodePath<t.CallExpression> | undefined {
     return firstHook(expr.get("elements")[0] as NodePath);
 }
 
-function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
+function splitHook(
+  source: string,
+  { fn, st }: Observed,
+  finding: Finding,
+): { name: string; options: Option[] } | undefined {
   const body = fn.get("body");
   if (!body.isBlockStatement() || !finding.loc) return;
   for (const path of body.get("body")) {
@@ -288,7 +321,13 @@ function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
   }
 }
 
-export function proposals(source: string, before: Observed, finding: Finding) {
+export function proposals(
+  file: string,
+  source: string,
+  before: Observed,
+  finding: Finding,
+  mode: Project["manualMemoization"],
+) {
   const closure = finding.kind === "hoisted-hook-value" && finding.facts?.usedBy;
   if (closure && closure.usedBeforeDeclaration) return;
   const name = closure ? closure.name : finding.facts?.value?.name;
@@ -296,8 +335,8 @@ export function proposals(source: string, before: Observed, finding: Finding) {
   if (!target || !name || !target.movable) return splitHook(source, before, finding);
   const unsafe = hiddenHooks(before);
   if (unsafe.has(target)) return;
-  const options = [...moves(source, before, target, unsafe)];
-  const memo = !closure && wrap(source, before, target);
+  const options: Option[] = [...moves(source, before, target, unsafe)];
+  const memo = !closure && wrap(file, source, before, target, mode);
   if (memo) options.push(memo);
   return { name, options };
 }

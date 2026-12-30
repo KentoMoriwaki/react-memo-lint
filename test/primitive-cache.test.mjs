@@ -225,7 +225,7 @@ test("changing the value can free an intervening comparison without moving it", 
   }
 });
 
-test("primitive declarations still split guards but standalone analysis gives selective advice", () => {
+test("primitive declarations still split guards but standalone analysis gives shared repair advice", () => {
   function panel(declarations) {
     const source = `import { useState } from "react";
       import { fmt, calc, read } from "./lib";

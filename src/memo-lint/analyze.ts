@@ -55,7 +55,7 @@ export function analyze(
   }
   const selective = (project?.manualMemoization ?? defaultManualMemoization) === "selective";
   for (const finding of findings) {
-    const drop = selective && finding.rule === "no-dropped-memoization";
+    const drop = finding.rule === "no-dropped-memoization";
     // Oxlint can distinguish a verified file edit from a remaining manual
     // repair. Vite and standalone analysis only know that a scope was lost.
     if (drop && project && deferDropAdvice) continue;
@@ -64,7 +64,7 @@ export function analyze(
   return findings;
 }
 
-export function repairMessage(finding: Finding, selective: boolean) {
+export function repairMessage(finding: Finding, selective = false) {
   const refs = finding.facts?.unit?.referencesBeforeDeclaration;
   let { kind, message } = finding;
   if (refs) {
