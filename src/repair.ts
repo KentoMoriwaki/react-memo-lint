@@ -10,8 +10,7 @@ const steps = {
   "require-compilation": "2.2",
   "no-dropped-memoization": "3",
   "no-unstable-hook-input": "4.1",
-  "no-effect-derived-dependencies": "4.2",
-  "no-unstable-jsx-map-props": "4.3",
+  "no-unstable-jsx-map-props": "4.2",
   "no-wide-memo-scope": "5",
 };
 

@@ -271,14 +271,12 @@ export function View({a}) {
   assert.equal(proposal(original), undefined);
 });
 
-test("guard against comment loss, shadowing, effects, impure calls and conditional hooks", () => {
+test("guard against comment loss, shadowing, impure calls and conditional hooks", () => {
   const sources = [
     lib +
       'import {useMemo} from "react";export function View({a}){const y=useMemo(/* keep */()=>make(a),[a]);return <p>{y}</p>}',
     lib +
       'import {useMemo as cache} from "react";export function View({a,cache}){const y=cache(()=>make(a),[a]);return <p>{y}</p>}',
-    lib +
-      'import React from "react";export function View({a}){const y=React.useMemo(()=>make(a),[a]);const x=y;React.useEffect(()=>read(x),[x]);return <p>{y}</p>}',
     panel("const key = Date.now();"),
     panel("const key = make(a);", "read(key)").replace("Panel({a})", "Panel({a,useMemo})"),
     panel("if(!a)return null; const key=make(a);", "read(key)"),
@@ -491,12 +489,84 @@ test("split an unconditional hook from a fallback, preserving evaluation order",
     assert.equal(proposal(body(expr)), undefined);
 });
 
-test("keep a memo consumed by an aliased effect, including a projection", () => {
+test("both presets accept render results in Effect dependencies and still require every input", () => {
+  const source =
+    lib +
+    `import {useEffect, useLayoutEffect, useInsertionEffect as observe} from "react";
+export function Panel({id, total}) {
+  const options = {id};
+  const label = "row-" + id;
+  const count = total + 1;
+  const visible = count > 1;
+  useEffect(() => read(options, visible), [options, visible]);
+  useLayoutEffect(() => read(label), [label]);
+  observe(() => read(count), [count]);
+  return <p>{label}</p>;
+}`;
+  for (const preset of [config, forbid]) {
+    assert.deepEqual(oxlint({ [file]: source }, preset), []);
+    const missing = source.replace("[options, visible]", "[visible]");
+    const reports = oxlint({ [file]: missing }, preset);
+    assert.deepEqual(
+      reports.map((r) => r.rule),
+      ["exhaustive-deps"],
+    );
+    assert.match(reports[0].message, /'options'/);
+  }
+});
+
+test("both presets report dropped memoization but allow a wide cache for an Effect input", () => {
+  const source =
+    lib +
+    `import {useEffect} from "react";
+export function View({a,b}) {
+  const value = make(a);
+  const result = calc(value,b);
+  useEffect(() => read(value), [value]);
+  return <p>{result}</p>;
+}`;
+  assert.deepEqual(deps(source, "value"), ["a", "b"]);
+  const dropped = source
+    .replace("{useEffect}", "{useEffect, useState}")
+    .replace("View({a,b})", "View({a})")
+    .replace("const result", "const [b] = useState(0); const result");
+  for (const preset of [config, forbid]) {
+    assert.deepEqual(oxlint({ [file]: source }, preset), []);
+    assert.deepEqual(
+      oxlint({ [file]: dropped }, preset).map((r) => r.rule),
+      ["no-dropped-memoization"],
+    );
+  }
+});
+
+test("both presets remove a redundant memo used by an Effect without changing its dependencies", () => {
+  const source =
+    lib +
+    `import React from "react";
+export function View({a}) {
+  const options = React.useMemo(() => ({a}), [a]);
+  React.useEffect(() => read(options), [options]);
+  return <p>{options.a}</p>;
+}`;
+  const expected = source.replace("React.useMemo(() => ({a}), [a])", "{a}");
+  assert.equal(compileSource(file, source).code, compileSource(file, expected).code);
+  for (const preset of [config, forbid]) {
+    withProject({ [file]: source }, preset, (root) => {
+      runOxlint(root, {}, true);
+      assert.equal(readFileSync(join(root, "src", file), "utf8"), expected);
+      assert.deepEqual(runOxlint(root).diagnostics, []);
+    });
+  }
+});
+
+test("keep a memo when removing it changes generated JS for an aliased Effect", () => {
   for (const alias of ["const observe = React.useEffect;", "const {useEffect: observe} = React;"]) {
     const source =
       lib +
       `import React from "react";${alias}
       export function View({a}){const y=React.useMemo(()=>make(a),[a]);observe(()=>read(y.x),[y.x]);return <p>{y}</p>}`;
+    const unwrapped = source.replace("React.useMemo(()=>make(a),[a])", "make(a)");
+    assert.notEqual(compileSource(file, source).code, compileSource(file, unwrapped).code);
     assert.equal(proposal(source), undefined);
   }
 });

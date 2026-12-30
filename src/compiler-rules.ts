@@ -1,5 +1,5 @@
 import { reactAPI } from "./ast.js";
-import type { CreateRule } from "@oxlint/plugins";
+import type { CreateRule, Diagnostic } from "@oxlint/plugins";
 import { perText } from "./per-text.js";
 import { lintSource } from "./compile.js";
 
@@ -36,7 +36,18 @@ function exhaustiveDeps(upstream: CreateRule): CreateRule {
   return {
     meta: upstream.meta,
     create(context) {
-      const visitors = upstream.create(context);
+      // The Compiler can cache render-time constructions. Upstream reports
+      // these separately from dependency errors and provides no message ID.
+      function report(diagnostic: Diagnostic) {
+        if (
+          /the dependencies of .+ Hook \(at line \d+\) change on every render\./.test(
+            diagnostic.message ?? "",
+          )
+        )
+          return;
+        context.report(diagnostic);
+      }
+      const visitors = upstream.create(Object.create(context, { report: { value: report } }));
       const visit = visitors.CallExpression;
       if (!visit || Object.keys(visitors).length !== 1)
         throw new Error(

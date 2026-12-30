@@ -357,6 +357,8 @@ test("Oxlint applies two verified fixes, preserving Unicode, comments, and CRLF"
     const before = runOxlint(root, wide).diagnostics.filter((d) => d.rule === "no-wide-memo-scope");
     assert.equal(before.length, 2);
     assert.ok(before.every((d) => d.severity === "error" && d.message.includes("--fix")));
+    assert.match(before[0].message, /宣言時のプリミティブ変換/);
+    assert.match(before[1].message, /宣言の並び替え/);
     assert.match(before[0].message, /token.*2→1/);
     assert.match(before[1].message, /item.*3→2/);
     assert.deepEqual(runOxlint(root, {}, true).diagnostics, []);
@@ -392,7 +394,7 @@ export function Card({a,b,c}) {
   const item = build(a);
   const extra = build(c);
   const result = finish(item,b);
-  return <div data-x={result} data-y={extra} data-z={data} />;
+  return <div data-x={result} data-y={extra} data-z={data}>{data.map(i => <Row item={{i}} />)}</div>;
 }`;
   withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
     const lint = () => runOxlint(root, wide).diagnostics;
@@ -418,12 +420,7 @@ export function Card({a,b,c}) {
       }),
     );
     assert.deepEqual(steps(lint()), ["4.2", "5"]);
-    writeFileSync(
-      join(root, "src", file),
-      source
-        .replace("  const value = build(b);\n", "")
-        .replace("log(value), [value]", "log(build(b)), [b]"),
-    );
+    writeFileSync(join(root, "src", file), source.replace("item={{i}}", "item={i}"));
     assert.deepEqual(steps(lint()), ["5"]);
     runOxlint(root, wide, true);
     assert.deepEqual(lint(), []);

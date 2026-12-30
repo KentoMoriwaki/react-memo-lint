@@ -129,24 +129,6 @@ export function reactReference(
     return { name: propertyName(node), node };
 }
 
-export function hookCall(source: SourceCode, node: MaybeNode) {
-  node = unwrap(node);
-  if (node?.type !== "CallExpression") return false;
-  const callee = unwrap(node.callee);
-  const api = reactAPI(source, callee);
-  if (api) return hookName(api);
-  if (callee.type === "Identifier") {
-    const info = importInfo(source, callee);
-    return hookName(info?.name ?? callee.name);
-  }
-  return (
-    callee.type === "MemberExpression" &&
-    callee.object.type === "Identifier" &&
-    (componentName(callee.object.name) || importInfo(source, callee.object)?.name === "*") &&
-    hookName(propertyName(callee))
-  );
-}
-
 export function walk(
   source: SourceCode,
   node: MaybeNode,

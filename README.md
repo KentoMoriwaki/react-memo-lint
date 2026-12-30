@@ -104,7 +104,9 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 両設定とも、宣言の移動や既存の hook 呼び出しと計算の分離を再コンパイルで検証し、同じ狭さで直せる場合に自動修正する。**`forbid` の `--fix` は custom hook を作らない。** 移動だけでは条件が広がる場合は消失の報告を残す。書き手（AI を含む）が意味のまとまりとテストのしやすさを考え、切り出す範囲と名前を決める。[検証方法と手で直す場合の手順](docs/selective-memo.md)を参照。
 
-生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。Effect の依存の検査、`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
+生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
+
+**Effect の依存配列には、レンダー中に計算した値をそのまま書ける。** `selective` と `forbid` のどちらでも、依存漏れは公式の `exhaustive-deps`、メモ化の消失は `no-dropped-memoization` が検査する。[キャッシュの条件が広いだけで Effect が余計に動く場合](docs/selective-memo.md#effect-の依存配列)は既定で報告しない。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 
