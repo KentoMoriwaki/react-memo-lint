@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { withTrialProgram } from "../types.js";
 import { traverse, types as t } from "@babel/core";
 import type { Binding, NodePath } from "@babel/traverse";
 import type { Position } from "../compile.js";
@@ -148,7 +150,7 @@ function unwrap(source: string, call: Call, hook: string, keep: Set<Binding>) {
 
 export function removals(ast: t.File, source: string, compiled: Set<number>) {
   const keep = effectInputs(ast);
-  const proposals: { edits: Edit[]; label: string; loc: Position }[] = [];
+  const proposals: { edits: Edit[]; label: string; loc: Position; typed: boolean }[] = [];
   traverse(ast, {
     CallExpression(call) {
       const hook = api(call);
@@ -156,8 +158,34 @@ export function removals(ast: t.File, source: string, compiled: Set<number>) {
       const fn = call.getFunctionParent();
       if (!fn || !compiled.has(fn.node.start!)) return;
       const edits = unwrap(source, call, hook, keep);
-      if (edits) proposals.push({ edits, label: hook, loc: call.node.loc!.start });
+      if (edits)
+        proposals.push({
+          edits,
+          label: hook,
+          loc: call.node.loc!.start,
+          typed: !!call.node.typeParameters,
+        });
     },
   });
   return proposals.reverse();
+}
+
+function diagnostics(file: string, source: string) {
+  return withTrialProgram(file, source, (program) =>
+    [...program.getSyntacticDiagnostics(file), ...program.getSemanticDiagnostics(file)].map(
+      (d) => d.code + "/" + d.text,
+    ),
+  );
+}
+
+// Moving the generic argument to the declaration can change excess property checks.
+export function typeChecks(file: string, source: string, text: string) {
+  file = resolve(file);
+  const issues = diagnostics(file, source);
+  for (const issue of diagnostics(file, text)) {
+    const i = issues.indexOf(issue);
+    if (i < 0) return false;
+    issues.splice(i, 1);
+  }
+  return true;
 }

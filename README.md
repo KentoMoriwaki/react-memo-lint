@@ -2,9 +2,14 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。既定の [`selective`](docs/selective-memo.md) では、普段は計算や関数をそのまま書き、必要な場合だけ `useMemo` / `useCallback` を使う。
+React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。どちらの設定でも普段は計算や関数をそのまま書く。既にメモ化されている箇所は、再計算の条件が広いだけなら報告しない。
 
-> **`selective` でメモ化の消失が出たら、手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと、再計算の条件が広いまま報告が消え、後から `--fix` を実行しても狭くできない。[直す順番と例](docs/selective-memo.md#直す順番)
+| `manualMemoization` | `useMemo` / `useCallback` | 消失した計算に専用のキャッシュが必要なとき                                       |
+| ------------------- | ------------------------- | -------------------------------------------------------------------------------- |
+| `selective`（既定） | 必要な場合に許可          | `--fix` が値を `useMemo`、関数を `useCallback` で包む                            |
+| `forbid`            | 禁止                      | lint が入力と比較条件を報告。書き手が `"use memo"` 付きの custom hook を設計する |
+
+> **どちらも手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと再計算の条件が広いまま報告が消えることがある。[同じ例を両設定で直した結果](docs/selective-memo.md#消失の修正候補をどう比べるか)
 
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモの検査、opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
@@ -13,7 +18,7 @@ Compiler は [react/compiler](https://github.com/react/compiler) に中間表現
 
 ## ファイル単体の解析 API
 
-v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。消失の修正手順は既定の `selective` に従う。
+v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。消失時は両設定に共通の修正手順を案内する。
 
 ```ts
 import { analyzeSource } from "react-memo-lint/analysis";
@@ -97,9 +102,9 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 ## ルールの設定と移行
 
-既定の `selective` では、メモ化が消えたときに宣言の移動、hook と計算の分離、`useMemo` / `useCallback` の候補を比較する。既にキャッシュがある箇所は条件が広いだけでは報告しない。`npx oxlint --fix` で検証できた修正を適用し、生成 JS が変わらず安全に外せる手動メモも削除する。[判定と直す順番](docs/selective-memo.md)を参照。
+両設定とも、宣言の移動や既存の hook 呼び出しと計算の分離を再コンパイルで検証し、同じ狭さで直せる場合に自動修正する。**`forbid` の `--fix` は custom hook を作らない。** 移動だけでは条件が広がる場合は消失の報告を残す。書き手（AI を含む）が意味のまとまりとテストのしやすさを考え、切り出す範囲と名前を決める。[検証方法と手で直す場合の手順](docs/selective-memo.md)を参照。
 
-手動メモの依存は `memo-dependencies`、Effect の依存は `exhaustive-deps` で検査する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は、どちらの設定でも維持する。
+生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。Effect の依存の検査、`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 
@@ -107,11 +112,15 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-### v0.6.1 から v0.7.0 への更新
+### v0.7.0 からの変更
 
-**更新すると、既存の設定でも `manualMemoization` の省略時は `selective` になる。** 新しい既定を使う場合、設定項目の追加は不要。
+設定変更は不要。同じプリセットを使い、旧版で報告が 0 件なら、`selective` に新しい検査はない。`forbid` は別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。消失の `--fix` は両方で使える。[公開アプリでの比較](docs/repair-comparison.md)と[両設定の検査内容](docs/selective-memo.md#設定と移行)も参照。
 
-**手動メモの禁止を続ける場合**は、更新と同時に既存の `react-memo.config.json` に `"manualMemoization": "forbid"` を追加する。`directories` や `contracts` などはそのまま残す。
+[`no-wide-memo-scope`](docs/memo-scope.md) は両設定で既定無効。遅いと分かった箇所を調べるときに明示的に有効にできる。報告が 0 件なら通常の修正は終了する。
+
+### v0.6.1 以前からの設定変更
+
+v0.7.0 以降は `manualMemoization` を省略すると `selective` になる。手動メモの禁止を続ける場合は、既存の `react-memo.config.json` に `"manualMemoization": "forbid"` を追加する。
 
 ```json
 {
@@ -119,13 +128,6 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
   "manualMemoization": "forbid"
 }
 ```
-
-`forbid` では `useMemo`、`useCallback`、`React.memo` を禁止し、[`no-wide-memo-scope`](docs/memo-scope.md) も引き続き有効になる。[従来の手順](docs/memo-lint.md)に沿って直す。
-
-1. `devDependencies` の URL を [react-memo-lint-0.7.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.7.0/react-memo-lint-0.7.0.tgz) に変更し、ロックファイルを更新する。アプリ・テスト・Storybook のすべてで同じ `reactCompiler()` を使う。
-2. `npx oxlint` で更新前後の差分を確認する。`selective` では別名で import した Effect などの依存漏れが新たに報告される場合がある。手動メモ関連のルールを上書きしている場合は、[設定ごとの検査内容](docs/selective-memo.md#設定と移行)も確認する。
-3. `selective` では手で直す前に `npx oxlint --fix` を実行する。差分を確認し、`npx oxlint` で再検査して残った報告だけを手で直す。`forbid` では[従来の手順](docs/memo-lint.md)に従う。
-4. Oxlint、型検査、テスト、ビルドを再実行する。手動メモを外して型推論が変わった場合は変数に型を指定する。
 
 ### v0.6.0 から v0.6.1 への更新
 

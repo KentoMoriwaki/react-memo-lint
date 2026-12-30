@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { reactCompiler } from "react-memo-lint/vite";
 import { reactMemoLint } from "react-memo-lint";
 import { analyzeSource } from "react-memo-lint/analysis";
+import { transformSync } from "../compiler/index.js";
 import { compileModule, compileSource } from "../dist/compile.js";
 import { plan } from "../dist/selective/plan.js";
 import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
@@ -50,7 +51,7 @@ test("selective is the schema and preset default, with the same Compiler gates i
         "use-memo",
       ])
         assert.equal(rules["react-memo/" + name], mode !== "forbid" ? "error" : undefined);
-      assert.equal(rules["react-memo/no-wide-memo-scope"], mode !== "forbid" ? undefined : "error");
+      assert.equal(rules["react-memo/no-wide-memo-scope"], undefined);
     });
   }
   withProject({ [file]: lib }, { manualMemoization: "other" }, (root) =>
@@ -58,11 +59,11 @@ test("selective is the schema and preset default, with the same Compiler gates i
   );
 });
 
-test("omission matches selective and the documented upgrade setting preserves forbid", () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const upgrade = readme.split("### v0.6.1 から")[1].split("### ")[0];
-  const legacy = JSON.parse(upgrade.match(/```json\n([\s\S]*?)```/)[1]);
-  assert.equal(legacy.manualMemoization, "forbid");
+const authored = (source) =>
+  source.replace("make(a)", "useLookupKey(a)") +
+  '\nfunction useLookupKey(input:string) { "use memo"; return make(input); }';
+
+test("forbid reports the narrow target without applying a wider move or writing a hook", () => {
   const files = {
     "move.tsx": panel("const key = make(a);"),
     "input.tsx": panel("const key = make(a);", "read(key)"),
@@ -75,17 +76,88 @@ test("omission matches selective and the documented upgrade setting preserves fo
     assert.match(report.message, /useMemo.*\[a\]/);
     assert.doesNotMatch(report.message, /String\(\)/);
   }
-  withProject(files, legacy, (root) => {
-    const reports = runOxlint(root, {}, true).diagnostics;
-    assert.equal(reports.length, 2);
-    for (const { file, message } of reports) {
-      assert.equal(readFileSync(join(root, "src", file), "utf8"), files[file]);
-      assert.doesNotMatch(message, /--fix/);
-      assert.match(message, /String\(\).*Number\(\).*Boolean\(\)/);
-      const fallback = file === "input.tsx" ? '"use memo"' : "hook の後に移して";
-      assert.ok(message.indexOf("String()") < message.indexOf(fallback));
+  withProject(files, forbid, (root) => {
+    const reports = ordered(runOxlint(root).diagnostics);
+    assert.deepEqual(
+      reports.map(({ message, ...rest }) => rest),
+      defaults.map(({ message, ...rest }) => rest),
+    );
+    for (const { message } of reports) {
+      assert.match(message, /`key`.*比較条件は \[a\].*"use memo".*custom hook/);
+      assert.match(message, /意味のまとまり.*テスト/);
+      assert.doesNotMatch(message, /--fix|useMemo|useCallback|usePanelKey/);
+    }
+    assert.match(
+      reports.find((r) => r.file === "move.tsx").message,
+      /移す案.*\[a, b\].*移動しません/,
+    );
+    for (let pass = 0; pass < 2; pass++) {
+      runOxlint(root, {}, true);
+      for (const [name, source] of Object.entries(files))
+        assert.equal(readFileSync(join(root, "src", name), "utf8"), source);
+      assert.deepEqual(ordered(runOxlint(root).diagnostics), reports);
     }
   });
+  const fixed = Object.fromEntries(
+    Object.entries(files).map(([name, source]) => [name, authored(source)]),
+  );
+  assert.deepEqual(oxlint(fixed, forbid), []);
+  for (const source of Object.values(fixed)) {
+    const [panel, hook] = analyzeSource(file, source).functions;
+    assert.deepEqual(panel.dropped, []);
+    assert.deepEqual(hook.dropped, []);
+    assert.deepEqual(hook.computations.find((c) => c.name === "return").deps, ["input"]);
+    assert.deepEqual(deps(source, "result"), ["b", "key"]);
+  }
+});
+
+test("a hand-written hook and the selective fix skip the same work when only state or only the raw input changes", () => {
+  const source = panel("const key = make(a);").replace("Panel({a})", "Panel({a}: {a:string})");
+  for (const mode of [config, forbid]) {
+    const fixed = mode === forbid ? authored(source) : proposal(source).source;
+    const { code } = compileSource(file, fixed);
+    const js = transformSync("panel.jsx", code, { jsx: { runtime: "classic", pragma: "h" } });
+    assert.deepEqual(js.errors, []);
+    // Simulate one mounted instance with one cache per _c call, including
+    // the call inside a custom hook. Execute only this fixed test fixture.
+    const load = new Function(
+      "_c",
+      "h",
+      "useState",
+      "make",
+      "calc",
+      js.code.replace(/^import .*$/gm, "").replace("export function Panel", "function Panel") +
+        "\nreturn Panel;",
+    );
+    const caches = [];
+    let slot, state;
+    const calls = [];
+    const render = load(
+      (size) => (caches[slot++] ??= Array(size).fill(Symbol.for("react.memo_cache_sentinel"))),
+      (_, props, child) => child,
+      () => [state],
+      (a) => {
+        calls.push("make");
+        return a.trim();
+      },
+      (key, b) => {
+        calls.push("calc");
+        return key + b;
+      },
+    );
+    for (const [a, b] of [
+      ["x", 1],
+      ["x", 2],
+      ["x", 2],
+      [" x", 2],
+      ["y", 2],
+    ]) {
+      state = b;
+      slot = 0;
+      assert.equal(render({ a }), a.trim() + b);
+    }
+    assert.deepEqual(calls, ["make", "calc", "calc", "make", "make", "calc"]);
+  }
 });
 
 test("rank an actual split guard ahead of a move and check the primitive alternative", () => {
@@ -120,6 +192,7 @@ export function useValue(a) {
   return key
 }`.replaceAll("\n", "\r\n");
   const edit = proposal(source);
+  assert.equal(plan(file, source, forbid).source, edit.source);
   assert.match(edit.source, /useState\(0\);\r\n  \/\/ keep with key\r\n  const key/);
   assert.doesNotMatch(edit.source, /useMemo/);
   assert.deepEqual(deps(edit.source, "key"), ["a"]);
@@ -146,6 +219,13 @@ export function Row({item}) {
   );
   assert.deepEqual(analysis(edit.source).dropped, []);
   assert.equal(proposal(edit.source), undefined);
+
+  assert.equal(plan(file, source, forbid), undefined);
+  const [drop] = oxlint({ [file]: source }, forbid).filter(
+    (d) => d.rule === "no-dropped-memoization",
+  );
+  assert.match(drop.message, /select.*\[item.id\].*custom hook/);
+  assert.doesNotMatch(drop.message, /useCallback|useRowSelect/);
 });
 
 test("recheck interacting removals and compare generated JS, not just reported deps", async () => {
@@ -314,11 +394,16 @@ export function List({rows,category,q}){
   assert.deepEqual(deps(edit.source, "visible"), ["items", "q"]);
   assert.deepEqual(deps(edit.source, "ids"), ["visible"]);
   assert.equal(proposal(edit.source), undefined);
+
+  assert.equal(plan(file, source, forbid), undefined);
+  const reports = oxlint({ [file]: source }, forbid);
+  assert.ok(reports.some((r) => /visible.*\[items, q\].*custom hook/.test(r.message)));
 });
 
 test("a dropped scope without a verified fix still fails lint", () => {
   const source = panel("const key = Date.now();");
   const reports = oxlint({ [file]: source }, config);
+  assert.deepEqual(oxlint({ [file]: source }, forbid), reports);
   const dropped = reports.find((d) => d.rule === "no-dropped-memoization");
   assert.equal(dropped.severity, "error");
   assert.match(dropped.message, /先に L4 の purity/);
@@ -344,15 +429,16 @@ test("independent repairs are reconsidered until stable without a diagnostic lim
 
 test("Vite still rejects the drop and emits exactly the verified Compiler output after repair", async () => {
   const source = panel("const key = make(a);");
-  await withProject({ [file]: source }, config, async (root) => {
-    const [plugin] = reactCompiler({ root });
-    const path = join(root, "src", file);
-    const transform = (text) => plugin.transform.handler.call({ environment: {} }, text, path);
-    await assert.rejects(transform(source), /no-dropped-memoization.*npx oxlint --fix/);
-    const { source: fixed } = proposal(source);
-    const result = await transform(fixed);
-    assert.equal(result.code, compileSource(path, fixed).code);
-  });
+  for (const mode of [config, forbid])
+    await withProject({ [file]: source }, mode, async (root) => {
+      const [plugin] = reactCompiler({ root });
+      const path = join(root, "src", file);
+      const transform = (text) => plugin.transform.handler.call({ environment: {} }, text, path);
+      await assert.rejects(transform(source), /no-dropped-memoization.*npx oxlint --fix/);
+      const fixed = mode === forbid ? authored(source) : proposal(source).source;
+      const result = await transform(fixed);
+      assert.equal(result.code, compileSource(path, fixed).code);
+    });
 });
 
 test("a completed loop permits a hook, a return from the enclosing function does not", () => {
@@ -375,6 +461,7 @@ test("split an unconditional hook from a fallback, preserving evaluation order",
     const source = body(expr);
     assert.equal(analysis(source).dropped.length, 1);
     const edit = proposal(source);
+    assert.equal(plan(file, source, forbid).source, edit.source);
     assert.match(edit.source, /const dataResult = useData\(\);/);
     assert.doesNotMatch(edit.source, /useMemo/);
     assert.deepEqual(analysis(edit.source).dropped, []);
@@ -398,11 +485,11 @@ test("keep a memo consumed by an aliased effect, including a projection", () => 
   }
 });
 
-test("a clean project can acquire an effect error that needs a human decision", () => {
+test("both modes report the same aliased Effect error without fixing dependencies", () => {
   const source =
     lib +
     'import {useEffect as observe} from "react";export function View({a}){observe(()=>read(a),[]);return <p/>}';
-  assert.deepEqual(oxlint({ [file]: source }, forbid), []);
+  assert.deepEqual(oxlint({ [file]: source }, forbid), oxlint({ [file]: source }, config));
   withProject({ [file]: source }, {}, (root) => {
     runOxlint(root, {}, true);
     assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
@@ -466,4 +553,209 @@ test("a separate dropped scope on the same line keeps its own advice", () => {
   assert.match(unrelated.message, fixFirst);
   assert.doesNotMatch(unrelated.message, /宣言前の参照/);
   assert.match(unrelated.message, /selective-memo\.md/);
+});
+
+test("forbid removes redundant memos and keeps both design decisions pending across passes", () => {
+  const source =
+    panel("const key = make(a);", "read(key)")
+      .replace("Panel({a})", "Panel({a}: {a: string})")
+      .replace("{useState}", "{useMemo, useState}") +
+    `
+
+export function Another({a}: {a: number}) {
+  const key = make(a);
+  const [b] = useState(0);
+  const result = calc(key,b);
+  return <div>{result}</div>;
+}
+export function Last({a}: {a: number}) {
+  const y = useMemo(()=>make(a), [a]);
+  return <div>{y}</div>;
+}`;
+  const redundant =
+    lib +
+    'import {useMemo as useCache} from "react";export function View({a}){const y=useCache(()=>make(a),[a]);return <p>{y}</p>}';
+  const remaining = panel("const key = useMemo(()=>make(a), [a]);").replace(
+    "{useState}",
+    "{useMemo, useState}",
+  );
+  withProject(
+    { [file]: source.replaceAll("\n", "\r\n"), "remove.tsx": redundant, "keep.tsx": remaining },
+    forbid,
+    (root) => {
+      const read = (name) => readFileSync(join(root, "src", name), "utf8");
+      const reports = runOxlint(root).diagnostics;
+      assert.equal(
+        reports.filter((d) => d.file === file && d.message.includes("このファイルの自動修正内容"))
+          .length,
+        1,
+      );
+      const removal = reports.filter((d) => d.file === "remove.tsx");
+      assert.deepEqual(
+        removal.map((d) => d.rule),
+        ["no-manual-memoization"],
+      );
+      assert.match(removal[0].message, fixFirst);
+      runOxlint(root, {}, true);
+      const fixed = read(file);
+      assert.equal(
+        fixed,
+        source
+          .replaceAll("\n", "\r\n")
+          .replace("useMemo, ", "")
+          .replace("useMemo(()=>make(a), [a])", "make(a)"),
+      );
+      assert.doesNotMatch(read("remove.tsx"), /useCache|useMemo/);
+      assert.equal(read("keep.tsx"), remaining);
+      const after = runOxlint(root).diagnostics;
+      assert.deepEqual(
+        after.filter((d) => d.file === "keep.tsx").map((d) => d.rule),
+        ["no-manual-memoization"],
+      );
+      const pending = after.filter((d) => d.file === file);
+      assert.equal(pending.length, 2);
+      for (const d of pending) {
+        assert.equal(d.rule, "no-dropped-memoization");
+        assert.match(d.message, /custom hook/);
+        assert.doesNotMatch(d.message, /--fix/);
+      }
+      runOxlint(root, {}, true);
+      assert.equal(read(file), fixed);
+    },
+  );
+});
+
+test("forbid preserves the source even when inputs cannot be moved to module scope", () => {
+  const source = panel("const key = make(a);", "read(key)");
+  const localType = source.replace(
+    "const key = make(a);",
+    "type Local = string; const key = make(a as Local);",
+  );
+  assert.equal(analysis(localType).dropped.length, 1);
+  for (const text of [
+    localType,
+    localType.replace("read(key)", "0"),
+    source.replace("make(a)", "make(arguments[0].a)"),
+    source
+      .replace("make(a)", "make(a, later)")
+      .replace("const result", "const later = 1; const result"),
+    source.replace("const key", "if (!a) return null; const key"),
+    source.replace("make(a)", "make(a, Date.now())"),
+  ])
+    assert.equal(plan(file, text, forbid), undefined, text);
+  withProject({ [file]: localType }, forbid, (root) => {
+    runOxlint(root, {}, true);
+    assert.equal(readFileSync(join(root, "src", file), "utf8"), localType);
+    const [report] = runOxlint(root).diagnostics;
+    assert.equal(report.rule, "no-dropped-memoization");
+    assert.match(report.message, /比較条件は \[a\].*"use memo".*custom hook/);
+    assert.doesNotMatch(report.message, /--fix|useMemo|useCallback/);
+  });
+});
+
+test("forbid shows the observed field comparison and leaves the boundary open", () => {
+  const src = `import {useSortable, calc, columnId} from "./lib";
+export function BoardColumn({column, allTasks}: {column:{id:string},allTasks:{columnId:string, id:string}[]}) {
+  const tasks = allTasks.filter(task => task.columnId === column.id);
+  const tasksIds = tasks.map(task => task.id);
+  const sort = useSortable({id:column.id,column});
+  return <div>{calc(sort, tasks, tasksIds)}</div>
+}`;
+  const manual = proposal(src).source;
+  assert.deepEqual(deps(manual, "tasks"), ["allTasks", "column.id"]);
+  assert.equal(plan(file, src, forbid), undefined);
+  const reports = oxlint({ [file]: src }, forbid);
+  assert.ok(reports.some((r) => /tasks.*\[allTasks, column.id\].*custom hook/.test(r.message)));
+});
+
+test("a shadowed memo import does not allow a wider move to hide a drop", () => {
+  const src = panel("const key = make(a);").replace("Panel({a})", "Panel({a, useMemo})");
+  assert.equal(analysis(src).dropped.length, 1);
+  for (const mode of [forbid, config]) {
+    assert.equal(plan(file, src, mode), undefined);
+    const [drop] = oxlint({ [file]: src }, mode).filter((d) => d.rule === "no-dropped-memoization");
+    assert.match(drop.message, /移す案.*\[a, b\].*移動しません/);
+  }
+});
+
+test("moving a memo type argument must not introduce excess property errors", () => {
+  const src = `import {useMemo} from "react";
+type Scope={id:number};
+export function Panel({a}:{a:number}) {const y=useMemo<Scope>(()=>({id:a,extra:1}), [a]);return <p>{y.id}</p>}`;
+  for (const mode of [config, forbid]) {
+    assert.equal(plan(file, src, mode), undefined);
+    assert.match(plan(file, src.replace(",extra:1", ""), mode).source, /const y: Scope=/);
+  }
+});
+
+test("an omitted insertion effect dependency is diagnosed in either preset", () => {
+  const source =
+    lib +
+    'import {useInsertionEffect} from "react";export function Panel({a}){useInsertionEffect(()=>read(a),[]);return <div/>}';
+  for (const mode of [config, forbid]) {
+    const reports = oxlint({ [file]: source }, mode);
+    assert.deepEqual(
+      reports.map((r) => r.rule),
+      ["exhaustive-deps"],
+    );
+    assert.match(reports[0].message, /'a'/);
+  }
+});
+
+test("do not cache an array that accumulates entries across hooks", () => {
+  const src = `import {useX} from "./lib";
+export function useList(x:number){
+  const items:number[]=[];
+  items.push(x);
+  const b=useX();
+  if (b) items.push(b);
+  return {items,b};
+}`;
+  assert.equal(analysis(src).dropped.length, 1);
+  for (const mode of [config, forbid]) {
+    assert.equal(plan(file, src, mode), undefined);
+    const alias = src
+      .replace("items.push(x);", "const more=items;more.push(x);")
+      .replace("items.push(b)", "more.push(b)");
+    assert.equal(plan(file, alias, mode), undefined);
+  }
+});
+
+test("forbid leaves a shared destructuring intact for the author", () => {
+  const src = `import {useState} from "react";import {metrics,calc} from "./lib";
+export function Timeline({a}:{a:number}){
+  const {row:px,mid}=metrics(a);
+  const [b]=useState(0);
+  const result=calc(px,mid,b);
+  return <div>{result}</div>
+}`;
+  withProject({ [file]: src }, forbid, (root) => {
+    const reports = runOxlint(root).diagnostics;
+    assert.equal(reports.length, 2);
+    for (const { message } of reports) assert.match(message, /custom hook/);
+    runOxlint(root, {}, true);
+    assert.equal(readFileSync(join(root, "src", file), "utf8"), src);
+    assert.equal(runOxlint(root).diagnostics.length, 2);
+  });
+});
+
+test("forbid can move and split in the same file as a pending hook decision", () => {
+  const source =
+    panel("const key = make(a);") +
+    `
+export function useValue(a) {
+  const token = make(a);
+  const [b] = useState(0);
+  read(token);
+  return token;
+}
+export function useRows() { return useData() ?? []; }
+`;
+  const edit = plan(file, source, forbid);
+  assert.match(edit.source, /useState\(0\);\s+const token/);
+  assert.match(edit.source, /const dataResult = useData\(\);/);
+  assert.ok(edit.source.startsWith(panel("const key = make(a);")));
+  assert.doesNotMatch(edit.source + edit.message, /useMemo|useCallback|"use memo"|usePanelKey/);
+  assert.equal(analysis(edit.source).dropped.length, 1);
+  assert.equal(plan(file, edit.source, forbid), undefined);
 });

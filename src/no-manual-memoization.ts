@@ -1,7 +1,8 @@
 import { dirname } from "node:path";
 import { findProject } from "./project.js";
 import type { SourceCode, Scope, CreateRule, ESTree } from "@oxlint/plugins";
-import { withRepair } from "./repair.js";
+import { repairPlan } from "./memo-lint/rules.js";
+import { fixFirst, withRepair } from "./repair.js";
 import type { Node, MaybeNode } from "./ast.js";
 import {
   hookName,
@@ -66,6 +67,7 @@ export const noManualMemoization: CreateRule = {
   meta: {
     type: "problem",
     schema: [],
+    fixable: "code",
     messages: {
       violation: withRepair(
         "no-manual-memoization",
@@ -119,6 +121,18 @@ export const noManualMemoization: CreateRule = {
         if (!ref?.name || !manual.has(ref.name)) return;
         called.add(ref.node);
         const node = call.callee;
+        if (ref.name !== "memo") {
+          // In forbid, attach a verified removal to the ban itself. There
+          // is no separate redundant-memo diagnostic for the same call.
+          const edit = repairPlan(context)?.edit;
+          const { line, column } = call.loc.start;
+          if (edit?.kind === "remove" && edit.loc.line === line && edit.loc.column === column)
+            return context.report({
+              node,
+              message: withRepair("no-manual-memoization", fixFirst + "\n" + edit.message),
+              fix: (fixer) => fixer.replaceTextRange([0, source.text.length], edit.source),
+            });
+        }
         if (ref.name === "useMemo") {
           const factory = lifetimeInitializer(source, call);
           if (factory)

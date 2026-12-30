@@ -10,6 +10,7 @@ const selective = [
   "no-redundant-memoization",
 ];
 const optional = [
+  "no-wide-memo-scope",
   "capitalized-calls",
   "exhaustive-effect-dependencies",
   "hooks",
@@ -34,10 +35,7 @@ export function reactMemoLint({
   rules: Record<string, Severity>;
 } {
   const { directories, manualMemoization } = loadProject(root);
-  const excluded = new Set([
-    ...optional,
-    ...(manualMemoization === "selective" ? ["no-wide-memo-scope"] : selective),
-  ]);
+  const excluded = new Set([...optional, ...(manualMemoization === "selective" ? [] : selective)]);
   return {
     files: directories.map((dir) => `${dir}/**/*.{${sourceExtensions.join(",")}}`),
     excludeFiles: declarationExtensions.map((ext) => `**/*.d.${ext}`),

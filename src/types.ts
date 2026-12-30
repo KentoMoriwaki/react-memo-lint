@@ -72,7 +72,7 @@ class LintSession {
     session = undefined;
   }, 30_000).unref();
 
-  program(file: string, text: string) {
+  entry(file: string, text: string, trial = false) {
     this.idle.refresh();
     const project = findProject(dirname(file));
     if (project && !this.configs.has(project))
@@ -80,7 +80,7 @@ class LintSession {
     const config = project && configFor(this.configs.get(project)!, file);
     const previous = this.programs.get(config);
     const source = previous?.program.getSourceFile(file);
-    if (previous && source?.text === text) return previous.program;
+    if (previous && source?.text === text) return { ...previous, temporary: false };
 
     const fileSystem = createFileSystemLayer([[file, text]]);
     if (!previous) {
@@ -89,8 +89,8 @@ class LintSession {
         createPrograms: [programOptions(config, [file])],
       });
       const program = snapshot.operation.createdPrograms[0];
-      this.programs.set(config, { snapshot, program });
-      return program;
+      if (!trial) this.programs.set(config, { snapshot, program });
+      return { snapshot, program, temporary: trial };
     }
 
     // A new file may not have been in the original tsconfig. Keep the other
@@ -104,16 +104,29 @@ class LintSession {
         : [{ id, ...programOptions(config, [...previous.program.getRootFileNames(), file]) }],
     });
     const program = snapshot.getProgram(id)!;
-    this.programs.set(config, { snapshot, program });
-    previous.snapshot.dispose();
-    return program;
+    if (!trial) {
+      this.programs.set(config, { snapshot, program });
+      previous.snapshot.dispose();
+    }
+    return { snapshot, program, temporary: trial };
   }
 }
 
 let session: LintSession | undefined;
 export function programFor(filename: string, text: string) {
   session ??= new LintSession();
-  return session.program(resolve(filename), text);
+  return session.entry(resolve(filename), text).program;
+}
+
+// Trial edits must never replace other rules' view of an unsaved file.
+export function withTrialProgram<T>(filename: string, text: string, read: (program: Program) => T) {
+  session ??= new LintSession();
+  const entry = session.entry(resolve(filename), text, true);
+  try {
+    return read(entry.program);
+  } finally {
+    if (entry.temporary) entry.snapshot.dispose();
+  }
 }
 
 function nodeAt(file: SourceFile, expression: Node) {

@@ -4,8 +4,8 @@ import { analyze } from "../memo-lint/analyze.js";
 import type { Finding } from "../memo-lint/memo-lint.js";
 import type { Project } from "../project.js";
 import { apply, type Edit } from "./edits.js";
-import { removals } from "./remove.js";
-import { guards, noWider, observe, preserves, proposals } from "./restore.js";
+import { removals, typeChecks } from "./remove.js";
+import { guards, noWider, observe, preserves, proposals, widerMove } from "./restore.js";
 
 function state(
   file: string,
@@ -71,7 +71,11 @@ function trial(current: State, edits: Edit[], removing: boolean) {
 
 type Guidance = Map<Finding, string>;
 
+const designHook =
+  '必要な入力に絞り、"use memo" 付きの custom hook に分けてください。意味のまとまりとテストのしやすさから、範囲と名前を決めてください。';
+
 function restore(current: State, tips?: Guidance) {
+  const forbid = current.project.manualMemoization === "forbid";
   const { file, source, compilation } = current;
   const observations = new Map<number, ReturnType<typeof observe>>();
   for (const finding of current.drops) {
@@ -122,6 +126,16 @@ function restore(current: State, tips?: Guidance) {
     if (!choices?.options.length) continue;
     const { name, options } = choices;
     const old = guards(before);
+    const targets = new Set([name]);
+    for (const drop of current.drops) {
+      if (
+        drop.functionLoc?.line === loc.line &&
+        drop.functionLoc.column === loc.column &&
+        drop.facts?.value?.name
+      )
+        targets.add(drop.facts.value.name);
+    }
+    let wide: ReturnType<typeof widerMove>;
     const verified: { next: State; rows: typeof old; option: (typeof options)[number] }[] = [];
     for (const option of options) {
       const next = trial(current, option.edits, false);
@@ -138,6 +152,13 @@ function restore(current: State, tips?: Guidance) {
       if (!rows.has(name) || !preserves(old, rows)) continue;
       if (next.drops.some((d) => d.function === finding.function && d.facts?.value?.name === name))
         continue;
+      if (option.kind === "move") {
+        const extra = widerMove(before, old, rows, targets);
+        if (extra) {
+          wide ??= extra;
+          continue;
+        }
+      }
       verified.push({ next, rows, option });
     }
     // Moves precede wrappers on a tie. Leave incomparable alternatives to
@@ -145,18 +166,48 @@ function restore(current: State, tips?: Guidance) {
     const best = verified.find((a) =>
       verified.every((b) => a === b || noWider(a.rows, b.rows, name)),
     );
+    const warning =
+      wide &&
+      "`" +
+        wide.name +
+        "` の入力は [" +
+        wide.inputs.join(", ") +
+        "] ですが、宣言を移す案の比較条件は [" +
+        wide.deps.join(", ") +
+        "] です。無関係な入力でも再計算されるため移動しません。";
     if (!best) {
-      // The shared diagnostic already points to the reference to fix first.
-      if (finding.facts?.unit?.referencesBeforeDeclaration) continue;
       tips?.set(
         finding,
-        verified.length
-          ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
-          : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
+        warning && !verified.length
+          ? warning + (forbid ? designHook : "入力が異なる計算を分けてください。")
+          : verified.length
+            ? "候補の再計算条件に包含関係がありません。独立に変わる入力ごとに計算を分けてください。"
+            : "消失の減少と既存のキャッシュを保つ修正を確認できません。hook の呼び出しと、戻り値からの計算を別の文に分けて再検査してください。",
       );
       continue;
     }
     const deps = best.rows.get(name)!.deps.join(", ");
+    // The memo probe is the same in both presets. In forbid, use only its
+    // measured conditions. Neither its edits nor its import may enter a plan.
+    if (best.option.kind === "memo" && forbid) {
+      const moved = verified.find((v) => v.option.kind === "move");
+      const comparison =
+        warning ??
+        (moved
+          ? "宣言を移す案の比較条件は [" + moved.rows.get(name)!.deps.join(", ") + "] です。"
+          : "宣言の移動だけで同じ条件にできることを確認できません。");
+      tips?.set(
+        finding,
+        "`" +
+          name +
+          "` を独立にメモ化した試行で、生成コードの比較条件は [" +
+          deps +
+          "] です。" +
+          comparison +
+          designHook,
+      );
+      continue;
+    }
     return {
       next: best.next,
       loc: finding.loc,
@@ -171,9 +222,12 @@ function remove(current: State) {
       e.kind === "CompileSuccess" ? [e.fnLoc.start.index] : [],
     ),
   );
-  for (const { edits, label, loc } of removals(current.ast, current.source, compiled)) {
+  for (const { edits, label, loc, typed } of removals(current.ast, current.source, compiled)) {
     const next = trial(current, edits, true);
-    if (next) return { next, loc, label };
+    // Moving a type argument onto the declaration can trigger excess
+    // property checks which did not apply to the factory return value.
+    if (next && (!typed || typeChecks(current.file, current.source, next.source)))
+      return { next, loc, label };
   }
 }
 

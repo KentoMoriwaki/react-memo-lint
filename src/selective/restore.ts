@@ -1,4 +1,4 @@
-import type { NodePath } from "@babel/traverse";
+import type { Binding, NodePath } from "@babel/traverse";
 import { hookName } from "../ast.js";
 import { types as t } from "@babel/core";
 import { candidates, conditions, rewrite, type Observed } from "../memo-scope/check.js";
@@ -64,9 +64,64 @@ function hiddenHooks({ fn, st }: Observed) {
   return unsafe;
 }
 
-// Only wrap unconditional, single const initializers. A dependency array
-// reads every entry eagerly, even for a callback that runs much later.
-function wrap(source: string, { fn }: Observed, target: Statement) {
+interface Option {
+  edits: Edit[];
+  label: string;
+  kind: "move" | "split" | "memo";
+}
+
+// Caching a builder's initial value would reuse the previous render's
+// accumulated contents. Follow local aliases, including property accesses.
+function mutated(binding: Binding, seen = new Set<Binding>()): boolean {
+  if (seen.has(binding)) return false;
+  seen.add(binding);
+  return binding.referencePaths.some((ref) => {
+    let value = ref;
+    for (;;) {
+      const p = value.parentPath;
+      if (!p) return false;
+      if (p.isVariableDeclarator() && p.node.init === value.node && t.isIdentifier(p.node.id)) {
+        const alias = p.scope.getBinding(p.node.id.name);
+        return !!alias && mutated(alias, seen);
+      }
+      if (
+        (p.isMemberExpression() || p.isOptionalMemberExpression()) &&
+        p.node.object === value.node
+      ) {
+        const key = p.node.property;
+        const method =
+          !p.node.computed && t.isIdentifier(key)
+            ? key.name
+            : t.isStringLiteral(key)
+              ? key.value
+              : "";
+        if (
+          (p.parentPath.isCallExpression() || p.parentPath.isOptionalCallExpression()) &&
+          p.parentPath.node.callee === p.node &&
+          /^(push|pop|shift|unshift|sort|reverse|splice|fill|copyWithin|add|delete|set|clear)$/.test(
+            method,
+          )
+        )
+          return true;
+      } else if (
+        !p.isTSAsExpression() &&
+        !p.isTSNonNullExpression() &&
+        !p.isTSSatisfiesExpression()
+      ) {
+        return (
+          p.isAssignmentExpression({ left: value.node }) ||
+          p.isUpdateExpression() ||
+          p.isUnaryExpression({ operator: "delete" })
+        );
+      }
+      value = p;
+    }
+  });
+}
+
+// Only wrap unconditional, single const initializers. Both hook arguments
+// and dependency arrays read inputs eagerly, even for a deferred callback.
+function wrap(source: string, { fn }: Observed, target: Statement): Option | undefined {
   if (!target.movable || target.declarations.length !== 1) return;
   // A completed loop before the declaration is harmless. Only a return
   // from this function can bypass an otherwise top-level hook.
@@ -89,7 +144,12 @@ function wrap(source: string, { fn }: Observed, target: Statement) {
     return;
   for (const name of target.names) {
     const binding = fn.scope.getBinding(name);
-    if (!binding || binding.referencePaths.some((p) => p.node.start! < target.end)) return;
+    if (
+      !binding ||
+      mutated(binding) ||
+      binding.referencePaths.some((p) => p.node.start! < target.end)
+    )
+      return;
   }
   for (const name of target.reads) {
     const b = fn.scope.getBinding(name);
@@ -103,6 +163,7 @@ function wrap(source: string, { fn }: Observed, target: Statement) {
   const callback = hook === "useMemo" ? "() => (" + original + ")" : original;
   const text = use.ref + "(" + callback + ", " + deps + ")";
   return {
+    kind: "memo",
     edits: [...use.edits, { start: init.start!, end: init.end!, text }],
     label: " を " + use.ref + "(…, " + deps + ") で包みます。",
   };
@@ -138,6 +199,7 @@ function* moves(source: string, before: Observed, target: Statement, unsafe: Set
       const plan = { before, order, cuts: new Map() };
       const fix = rewrite(source, [plan]).edits.get(plan)!;
       yield {
+        kind: "move" as const,
         edits: [{ start: fix.range[0], end: fix.range[1], text: fix.text }],
         label:
           " の宣言を " +
@@ -214,7 +276,11 @@ function firstHook(expr: NodePath): NodePath<t.CallExpression> | undefined {
     return firstHook(expr.get("elements")[0] as NodePath);
 }
 
-function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
+function splitHook(
+  source: string,
+  { fn, st }: Observed,
+  finding: Finding,
+): { name: string; options: Option[] } | undefined {
   const body = fn.get("body");
   if (!body.isBlockStatement() || !finding.loc) return;
   for (const path of body.get("body")) {
@@ -277,6 +343,7 @@ function splitHook(source: string, { fn, st }: Observed, finding: Finding) {
       name,
       options: [
         {
+          kind: "split",
           edits: [
             { start, end: start, text },
             { start: hook.node.start!, end: hook.node.end!, text: local },
@@ -296,13 +363,31 @@ export function proposals(source: string, before: Observed, finding: Finding) {
   if (!target || !name || !target.movable) return splitHook(source, before, finding);
   const unsafe = hiddenHooks(before);
   if (unsafe.has(target)) return;
-  const options = [...moves(source, before, target, unsafe)];
+  const options: Option[] = [...moves(source, before, target, unsafe)];
   const memo = !closure && wrap(source, before, target);
   if (memo) options.push(memo);
   return { name, options };
 }
 
 type Guards = ReturnType<typeof guards>;
+// Moving a group can silence a sibling drop as well. Even if no memo
+// probe compiled, don't accept a guard driven by an unrelated input.
+// Follow the original declaration reads, stopping at hook results.
+export function widerMove(before: Observed, old: Guards, rows: Guards, names: Set<string>) {
+  for (const name of names) {
+    const declaration = before.st.find((s) => s.names.includes(name));
+    const row = rows.get(name);
+    if (!row || old.has(name) || !declaration || declaration.hook) continue;
+    const inputs = new Set(declaration.reads);
+    for (const input of inputs) {
+      const source = before.st.find((s) => s.names.includes(input));
+      if (source && !source.hook) for (const read of source.reads) inputs.add(read);
+    }
+    if (row.deps.some((dep) => !inputs.has(dep.split(/[?.\[]/, 1)[0])))
+      return { name, deps: row.deps, inputs: [...declaration.reads] };
+  }
+}
+
 export function preserves(old: Guards, next: Guards) {
   for (const [name, row] of old) {
     const other = next.get(name);

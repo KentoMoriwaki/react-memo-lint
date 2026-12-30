@@ -58,10 +58,10 @@ function findings(context: Context, rule: string) {
   ));
 }
 
-const selectivePlan = perText((filename, text, context) => {
+export const repairPlan = perText((filename, text, context) => {
   const file = resolve(filename);
   const project = findProject(dirname(file));
-  if (project?.manualMemoization !== "selective") return;
+  if (!project) return;
   const { findings, compilation } = analysis(context);
   if (
     !findings.some((f) => f.rule === "no-dropped-memoization") &&
@@ -78,7 +78,7 @@ const redundantMemoization: CreateRule = {
   create(context) {
     return {
       Program(node) {
-        const edit = selectivePlan(context)?.edit;
+        const edit = repairPlan(context)?.edit;
         if (edit?.kind !== "remove") return;
         context.report({
           node,
@@ -93,23 +93,20 @@ const redundantMemoization: CreateRule = {
 
 function dropMessage(
   finding: Finding,
-  result: NonNullable<ReturnType<typeof selectivePlan>>,
+  result: NonNullable<ReturnType<typeof repairPlan>>,
   primary: boolean,
 ) {
   const { edit, tips } = result;
   if (!edit) {
     const tip = tips.get(finding);
-    return (tip ? tip + "\n" : "") + repairMessage(finding, true);
+    return tip && !finding.facts?.unit?.referencesBeforeDeclaration
+      ? withRepair("no-dropped-memoization", tip + "\n" + finding.message)
+      : repairMessage(finding);
   }
   // One edit covers the file. A sibling report may disappear as a result,
   // so defer its manual instructions until the user checks the new text.
   const preview = primary ? edit.message + "\n" : "";
-  return withRepair(
-    "no-dropped-memoization",
-    fixDroppedFirst + "\n" + preview + finding.message,
-    undefined,
-    true,
-  );
+  return withRepair("no-dropped-memoization", fixDroppedFirst + "\n" + preview + finding.message);
 }
 
 function memoRule(rule: string): CreateRule {
@@ -122,20 +119,22 @@ function memoRule(rule: string): CreateRule {
     create(context) {
       return {
         Program(node) {
+          let offered = false;
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
-            const selective =
-              rule === "no-dropped-memoization" ? selectivePlan(context) : undefined;
-            const edit = selective?.edit;
+            const repair = rule === "no-dropped-memoization" ? repairPlan(context) : undefined;
+            const edit = repair?.edit;
             const primary =
+              !offered &&
               edit?.kind === "restore" &&
               edit.loc.line === finding.loc?.line &&
               edit.loc.column === finding.loc.column;
+            if (primary) offered = true;
             context.report({
               node,
               loc: finding.loc ?? node.loc.start,
-              message: selective
-                ? dropMessage(finding, selective, primary)
+              message: repair
+                ? dropMessage(finding, repair, primary)
                 : rule === "require-compilation"
                   ? withRepair(rule, finding.message, finding.kind)
                   : finding.message,

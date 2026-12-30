@@ -1,6 +1,4 @@
 import { reactAPI } from "./ast.js";
-import { dirname } from "node:path";
-import { findProject } from "./project.js";
 import type { CreateRule } from "@oxlint/plugins";
 import { perText } from "./per-text.js";
 import { lintSource } from "./compile.js";
@@ -33,13 +31,11 @@ const categories = {
   "void-use-memo": "VoidUseMemo",
 };
 // Keep the upstream Effect checks, including useImperativeHandle and custom
-// hooks. In selective mode only the Compiler checks manual memo dependencies.
+// hooks. Manual memo hooks are checked by the Compiler or banned.
 function exhaustiveDeps(upstream: CreateRule): CreateRule {
   return {
     meta: upstream.meta,
     create(context) {
-      if (findProject(dirname(context.filename))?.manualMemoization !== "selective")
-        return upstream.create(context);
       const visitors = upstream.create(context);
       const visit = visitors.CallExpression;
       if (!visit || Object.keys(visitors).length !== 1)

@@ -262,10 +262,19 @@ export function Card({a,b,c}) {
 }`,
     },
     { manualMemoization: "forbid", contracts: { "ui#useItems": { returns: "unstable" } } },
+    { "react-memo/no-wide-memo-scope": "error" },
   );
   const steps = new Map();
   for (const { rule, message } of reports) {
     if (!/^(no-|require-)/.test(rule)) continue;
+    if (rule === "no-dropped-memoization") {
+      assert.match(
+        message,
+        /\[手順 3\] 詳しい手順 → node_modules\/react-memo-lint\/docs\/selective-memo\.md$/,
+      );
+      steps.set(rule, "3");
+      continue;
+    }
     const [, step, anchor] =
       message.match(
         /\[手順 ([\d.]+)\] 修正前に読む → node_modules\/react-memo-lint\/docs\/memo-lint\.md#([a-z-]+)$/,
@@ -283,7 +292,7 @@ export function Card({a,b,c}) {
   assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
 });
 
-test("keep what each hook reads and move independent calculations together", () => {
+test("identify hook inputs and retain drops when moving the group would widen guards", () => {
   const values = `const one = build(a);
     const two = build(b);
     const three = build(c);`;
@@ -319,8 +328,8 @@ test("keep what each hook reads and move independent calculations together", () 
   for (const { rule, message } of before) {
     assert.equal(rule, "no-dropped-memoization");
     assert.match(message, /hook が読む宣言.*`label`.*依存は確認できません/);
-    assert.match(message, /使わない計算だけをまとめて.*hook の後に移して/);
-    assert.doesNotMatch(message, /"use memo"/);
+    assert.match(message, /custom hook/);
+    assert.doesNotMatch(message, /String\(\)|useMemo/);
   }
 
   // The callback captures a derived value, the next hook reads another one.
@@ -328,11 +337,10 @@ test("keep what each hook reads and move independent calculations together", () 
   assert.equal(mixed.length, 3);
   assert.match(mixed[0].message, /hook `useEffect`（L\d+）の引数.*`one` を参照/);
   assert.match(mixed[1].message, /hook `useState`（L\d+）の引数.*`two` を参照/);
-  for (const { message } of mixed.slice(0, 2)) {
-    assert.match(message, /参照を確認.*後に移して.*移せない場合だけ.*"use memo"/);
-  }
+  assert.match(mixed[0].message, /one.*\[a\].*"use memo".*custom hook/);
+  assert.match(mixed[1].message, /two.*\[b\].*"use memo".*custom hook/);
   assert.match(mixed[2].message, /`three` への依存は確認できません/);
-  assert.doesNotMatch(mixed[2].message, /"use memo"/);
+  assert.ok(mixed.every((d) => !d.message.includes("--fix")));
 });
 
 test("Oxlint reports the same findings at the same places", () => {
@@ -343,7 +351,8 @@ test("Oxlint reports the same findings at the same places", () => {
   );
   assert.match(first.message, /`files` の入力は cards、entries/);
   assert.match(first.message, /再計算の候補は files → rects（L14）[^]*rects → return（L15）/);
-  assert.match(first.message, /hook の後に移してください/);
+  assert.match(first.message, /--fix/);
+  assert.doesNotMatch(first.message, /useMemo|useCallback|usePanelFiles/);
   assert.deepEqual(
     reports
       .filter((m) => m.rule === "no-compiler-opt-out")
@@ -372,10 +381,22 @@ test("Oxlint reports the same findings at the same places", () => {
     [71],
   );
   assert.ok(!reports.some((m) => m.rule === "memo-dependencies"));
+  for (const f of findings) {
+    assert.ok(
+      reports.some(
+        (m) =>
+          m.file === basename(f.file) &&
+          m.rule === f.rule &&
+          m.line === (f.loc?.line ?? 1) &&
+          m.message.includes(f.message.split("\n")[0]),
+      ),
+      f.message,
+    );
+  }
   assert.deepEqual(
     reports
       .filter((m) => Object.hasOwn(memoRules, m.rule))
-      .map((m) => [m.file, m.rule, m.severity, m.line, m.column, m.message.split("\n")[0]])
+      .map((m) => [m.file, m.rule, m.severity, m.line, m.column])
       .sort(order),
     findings
       .map((f) => [
@@ -384,7 +405,6 @@ test("Oxlint reports the same findings at the same places", () => {
         f.rule === "require-hook-contract" ? "warning" : "error",
         f.loc?.line ?? 1,
         (f.loc?.column ?? 0) + 1,
-        f.message.split("\n")[0],
       ])
       .sort(order),
   );

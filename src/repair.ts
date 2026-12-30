@@ -17,8 +17,6 @@ const steps = {
 
 export type RepairRule = keyof typeof steps;
 
-const primitive =
-  "まず値と型を保てる場合だけ、宣言で String()・Number()・Boolean() を試してください。undefined・null は分岐で残し、リテラル型は as で戻します。";
 const declaration =
   "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
 
@@ -46,38 +44,29 @@ const fixes: Record<string, string> = {
   "memo-not-preserved": "推論された依存と指定した依存の過不足を確認してください。",
   "compiler-error": "Compiler の診断箇所で計算と副作用を分け、原因不明なら相談してください。",
   "frozen-value-mutated": "変更箇所までコピーして新しい値を作ってください。",
-  "ref-across-hooks": "ref と、それを直接使う処理を同じ hook に移してください。",
   "use-in-expression": "条件を保ったまま use() の結果を変数に取り出してください。",
   "use-in-loop": "ループの処理を子コンポーネントに分け、そこで use() を呼んでください。",
   "hoisted-hook-value": hookDeclaration,
   "hoisted-declaration": declaration,
-  "unfrozen-across-hooks":
-    primitive +
-    "変換できないか報告が残る場合は参照を確認し、hook が使う宣言は前に残してください。関連する計算のうち、hook が使わない計算だけをまとめて最後にまたいだ hook の後に移してください。",
-  "unfrozen-hook-input":
-    primitive +
-    '変換できないか報告が残る場合は参照を確認し、hook が使わない計算は後に移してください。hook が値や派生値を使い、移せない場合だけ計算を "use memo" 付きの hook に分けてください。',
   "rest-param-across-hooks":
     "引数をそのまま受け取り、残りのプロパティを hook の後で取り出してください。",
-  unexplained:
-    "報告範囲の ref・use()、宣言前の参照、hook をまたぐ値を順に確認し、原因が分からなければ相談してください。",
   "used-as-input":
     "まず必要な値だけを渡し、参照全体が必要なら処理を子コンポーネントに移してください。",
   "forwarded-by-hook":
     "まず必要な値だけを返し、参照全体が必要なら処理を子コンポーネントに移してください。",
-};
-
-const selectiveFixes: Record<string, string> = {
   "ref-across-hooks":
     "ref の作成と ref を操作するイベント処理を専用の hook に集め、呼び出し側には必要なハンドラだけを返してください。ref.current は依存に入れません。",
   unexplained:
     "報告範囲の hook は単独で呼び出し、既定値の選択や加工はその後に分けてください。引数の rest は必要な項目だけに絞り、まだ残る場合は計算と表示を子コンポーネントに分けてください。",
-  "memo-extra-dependency": "余分な依存を除き、意図した挙動を確認してください。",
-  "memo-missing-dependency": "依存を補い、最新値を使う挙動を確認してください。",
   "unfrozen-across-hooks":
     "自動修正案がない場合は、描画に依存しない純粋な計算をコンポーネントの外に出すか、計算と利用箇所を別の hook や子コンポーネントにまとめてください。",
   "unfrozen-hook-input":
     "自動修正案がない場合は、hook に渡す値を絞るか、計算を専用の hook に切り出してください。",
+};
+
+const selectiveFixes: Record<string, string> = {
+  "memo-extra-dependency": "余分な依存を除き、意図した挙動を確認してください。",
+  "memo-missing-dependency": "依存を補い、最新値を使う挙動を確認してください。",
 };
 
 export const fixFirst =
@@ -91,10 +80,10 @@ export function withRepair(rule: RepairRule, message: string, kind?: string, sel
   // Start at the rule so the stage order and recheck instructions are visible.
   const guide =
     "node_modules/react-memo-lint/docs/" +
-    (selective && (rule === "no-dropped-memoization" || kind?.startsWith("memo-"))
+    (rule === "no-dropped-memoization" || (selective && kind?.startsWith("memo-"))
       ? "selective-memo.md"
       : "memo-lint.md#" + rule);
   const detail = fix ? message + "\n" + fix : message;
-  const action = selective && rule === "no-dropped-memoization" ? "詳しい手順" : "修正前に読む";
+  const action = rule === "no-dropped-memoization" ? "詳しい手順" : "修正前に読む";
   return `${detail}\n[手順 ${steps[rule]}] ${action} → ${guide}`;
 }
