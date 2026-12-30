@@ -4,6 +4,7 @@ import {
   definition,
   enclosingFunction,
   hookCall,
+  propertyName,
   reactAPI,
   unwrap,
   type FunctionNode,
@@ -22,31 +23,56 @@ type TypeOf = ReturnType<typeof expressionTypes>;
 
 // Follow projections and local aliases back to the render that created the value.
 // A rest binding allocates, even if the source itself is a prop or hook result.
-function derived(
-  source: SourceCode,
-  typeOf: TypeOf,
-  fn: FunctionNode,
-  value: Node,
-  seen = new Set<Node>(),
-): boolean {
-  let node: MaybeNode = unwrap(value);
-  while (node && !seen.has(node)) {
-    seen.add(node);
+function derived(source: SourceCode, typeOf: TypeOf, fn: FunctionNode, value: Node) {
+  // A chain of alternatives can reach the same initializer through many paths.
+  // An empty fallback is safe as a source of elements but not as a dependency.
+  const values = new Map<Node, boolean>();
+  const collections = new Map<Node, boolean>();
+
+  function check(input: MaybeNode, selecting = false): boolean {
+    const node = unwrap(input);
+    if (!node) return true;
+    const cache = selecting ? collections : values;
+    const known = cache.get(node);
+    if (known !== undefined) return known;
+    cache.set(node, true); // Cyclic definitions cannot establish an existing reference.
+    const result = inspect(node, selecting);
+    cache.set(node, result);
+    return result;
+  }
+
+  function inspect(node: Node, selecting: boolean): boolean {
     if (isPrimitive(typeOf, node)) return false;
+    if (node.type === "ConditionalExpression")
+      return check(node.consequent, selecting) || check(node.alternate, selecting);
+    if (node.type === "LogicalExpression") {
+      // The left operand of && is returned only when falsy, so it cannot
+      // supply a new object. Either side of || and ?? can supply one.
+      return (
+        (node.operator !== "&&" && check(node.left, selecting)) || check(node.right, selecting)
+      );
+    }
+    if (node.type === "MemberExpression") return check(node.object, true);
+    if (node.type === "CallExpression") {
+      const callee = unwrap(node.callee);
+      // Reading an element is safe only if it wasn't created in this render.
+      // In particular, trace through aliases to catch map(...).find(...).
+      if (
+        callee.type === "MemberExpression" &&
+        typeOf.isCollectionRead(callee.object, propertyName(callee))
+      )
+        return check(callee.object, true);
+      return !hookCall(source, node);
+    }
     if (
-      node.type === "LogicalExpression" &&
-      node.operator === "??" &&
-      node.right.type === "Literal" &&
-      node.right.value === null
-    ) {
-      node = unwrap(node.left);
-      continue;
-    }
-    if (node.type === "MemberExpression") {
-      node = unwrap(node.object);
-      continue;
-    }
-    if (node.type === "CallExpression") return !hookCall(source, node);
+      selecting &&
+      node.type === "ArrayExpression" &&
+      !node.elements.length &&
+      (node.parent.type === "AssignmentPattern" ||
+        node.parent.type === "LogicalExpression" ||
+        node.parent.type === "ConditionalExpression")
+    )
+      return false;
     if (node.type !== "Identifier") return true;
     const def = definition(source, node);
     if (!def) return false;
@@ -59,14 +85,13 @@ function derived(
     }
     for (let p: MaybeNode = def.name; p && p !== def.node; p = p.parent) {
       if (p.type === "RestElement") return true;
-      if (p.type === "AssignmentPattern" && derived(source, typeOf, fn, p.right, new Set(seen)))
-        return true;
+      if (p.type === "AssignmentPattern" && check(p.right, selecting)) return true;
     }
     if (def.type !== "Variable") return false;
     if (def.parent.kind !== "const") return true;
-    node = unwrap(def.node.init);
+    return check(def.node.init, selecting);
   }
-  return true;
+  return check(value);
 }
 
 const rule = "no-effect-derived-dependencies";
@@ -81,7 +106,8 @@ export const noEffectDerivedDependencies: CreateRule = {
         rule,
         "レンダー中の計算結果が新しい参照になると、意図せず Effect が再実行されます。" +
           "Effect の中で計算し、依存配列には計算元の値を指定してください。" +
-          "ほかでも参照を共有する場合は {{boundary}} を使ってください。文字列・数値・真偽値を返す場合は型を確認してください。",
+          "移動すると余計に動く場合は、同期に必要な ID や既存の要素だけを選んでください。" +
+          "参照を保つ必要がある純粋な計算には {{boundary}} を使えます。文字列・数値・真偽値を返す場合は型を確認してください。",
       ),
       restored: withRepair(
         rule,

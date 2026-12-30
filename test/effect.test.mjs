@@ -7,6 +7,11 @@ import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
 const rule = "no-effect-derived-dependencies";
 const only = (reports) => reports.filter((d) => d.rule === rule);
 const both = [{ manualMemoization: "selective" }, { manualMemoization: "forbid" }];
+const reactTypes = `declare module "react" {
+  export function useMemo<T>(factory:()=>T,deps:readonly unknown[]):T;
+  export function useEffect(cb:()=>void|(()=>void),deps:readonly unknown[]):void;
+  export function useState<T>(initial:T):[T,(next:T)=>void];
+}`;
 const imports =
   'import React, {useEffect as observe, useState, useMemo, useCallback} from "react";\n';
 const panel = (body) =>
@@ -228,11 +233,7 @@ export function Total({ items, prices, request }: { items: { id: number }[]; pri
     withProject(
       {
         ...files,
-        "react.d.ts": `declare module "react" {
-  export function useMemo<T>(factory:()=>T,deps:readonly unknown[]):T;
-  export function useEffect(cb:()=>void|(()=>void),deps:readonly unknown[]):void;
-  export function useState<T>(initial:T):[T,(next:T)=>void];
-}`,
+        "react.d.ts": reactTypes,
       },
       mode,
       (root) => {
@@ -251,4 +252,101 @@ export function Total({ items, prices, request }: { items: { id: number }[]; pri
         }
       },
     );
+});
+
+test("allow selections from existing inputs without broadening Effect dependencies", () => {
+  const source = `/// <reference lib="es2023.array" />
+import { useEffect, useRef } from "react";
+type Item = {id: number};
+declare function useData():{data?:Item[]};
+type Props = {
+  items: Item[]; other?: readonly Item[]; enabled: boolean; id: number;
+  index: ReadonlyMap<number, Item>; cache: WeakMap<Item, Item>;
+  pair: readonly [Item, Item]; sync: (...args: unknown[]) => void;
+};
+export function View({items, other, enabled, id, index, cache, pair, sync}: Props) {
+  const alias = items;
+  const selected = alias.find(item => item.id === id);
+  const fallback = other?.findLast(x => x.id === id) ?? pair.at(0);
+  const first = (other ?? []).at(0);
+  const {data: list = []} = useData();
+  const last = list.at(-1);
+  const fromMap = index.get(id) || cache.get(items[0]);
+  const choice = enabled ? selected : fallback;
+  const row = enabled && choice;
+  const ref = useRef(null);
+  const target = selected ?? ref;
+  useEffect(() => sync(selected, fallback, first, last, fromMap, row, target),
+    [selected, fallback, first, last, fromMap, row, target, sync]);
+  return null;
+}`;
+  for (const mode of both)
+    withProject({ "view.tsx": source }, mode, (root) => {
+      assert.deepEqual(only(runOxlint(root).diagnostics), []);
+      runOxlint(root, {}, true);
+      assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
+    });
+});
+
+test("a selector must read an existing collection and every possible result must be safe", () => {
+  const cases = {
+    inline: "const x = items.map(i=>({...i})).find(i=>i.id===id)",
+    alias: "const fresh = items.map(i=>({...i})); const list=fresh; const x=list.at(0)",
+    pushed: "const list:{id:number}[]=[]; list.push({id}); const x=list.find(i=>i.id===id)",
+    factory: "const x = (make(id) as typeof items).find(i=>i.id===id)",
+    map: "const x = new Map([[id,{id}]]).get(id)",
+    opaque: "const x = (items as any).find((i:any)=>i.id===id)",
+    conditional: "const x = active ? {id} : items[0]",
+    logical: "const x = active && make(id)",
+    fallback: "const x = items.find(i=>i.id===id) ?? {id}",
+    defaultList: "const {data=[{id}]} = query(); const x = (data as typeof items).at(0)",
+    or: "const x = make(id) || items[0]",
+    empty: "const x = active ? items : []",
+    customFind: "const x = (items as unknown as {find():object}).find()",
+    customGet:
+      "interface Map { get(id:number):object }; const x = (items as unknown as Map).get(id)",
+  };
+  const files = Object.fromEntries(
+    Object.entries(cases).map(([k, s]) => [k + ".tsx", panel(s + "; observe(()=>read(x),[x]);")]),
+  );
+  check(files, Object.keys(files));
+});
+
+test("keep the memo that supplies a collection through a selection and a conditional", () => {
+  const source = `import { useEffect, useMemo } from "react";
+export function View({items,id,enabled,sync}: {items:{id:number}[],id:number,enabled:boolean,sync:(x:unknown)=>void}) {
+  const rows = useMemo(() => items.map(i=>({id:i.id})), [items]);
+  const selected = enabled ? rows.find(i=>i.id===id) : null;
+  useEffect(()=>sync(selected),[selected,sync]);
+  return null;
+}`;
+  withProject({ "view.tsx": source, "react.d.ts": reactTypes }, {}, (root) => {
+    runOxlint(root, {}, true);
+    assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+  });
+});
+
+test("guide opaque selectors to narrower inputs or an explicit pure calculation", () => {
+  for (const mode of both) {
+    const selective = mode.manualMemoization === "selective";
+    const source = `import { useEffect } from "react";
+type Item={id:number};
+declare function lookup(items:Item[], id:number):Item | undefined;
+declare function sync(item:Item|undefined):void;
+export function View({items,id}:{items:Item[],id:number}){
+  const selected=lookup(items,id);
+  useEffect(()=>{sync(selected)},[selected]);
+  return null;
+}`;
+    const [report] = only(oxlint({ "view.tsx": source }, mode));
+    assert.match(report.message, /余計に動く場合.*既存の要素/);
+    const fixed = selective
+      ? source
+          .replace("import { useEffect", "import { useMemo, useEffect")
+          .replace("=lookup(items,id);", "=useMemo(()=>lookup(items,id),[items,id]);")
+      : source.replace("=lookup(items,id);", "=useSelectedItem(items,id);") +
+        '\nfunction useSelectedItem(items:Item[],id:number){"use memo";return lookup(items,id);}';
+    assert.deepEqual(oxlint({ "view.tsx": fixed }, mode), []);
+  }
 });

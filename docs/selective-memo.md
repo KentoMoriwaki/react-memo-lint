@@ -57,7 +57,7 @@ npx oxlint
 
 ### Effect の依存配列
 
-まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。表示やほかの処理でも**同じ参照**が必要なときは、その計算の入力を明確にする。
+まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。ただし、`items.find(...)` のように[既存の要素を選ぶだけの処理](memo-lint.md#effect-selection)は外に残せる。中に移すと余計に同期する純粋な計算や、表示やほかの処理でも**同じ参照**が必要な計算は、次のように入力を明確にする。
 
 **`selective`** では次のように書ける。
 

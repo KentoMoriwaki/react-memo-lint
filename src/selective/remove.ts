@@ -49,8 +49,29 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
 function effectInputs(ast: t.File) {
   const protectedBindings = new Set<Binding>();
   function protect(path: NodePath<t.Node | null | undefined>) {
-    if (path.isLogicalExpression({ operator: "??" }) && t.isNullLiteral(path.node.right))
-      return protect(path.get("left"));
+    if (path.isLogicalExpression()) {
+      if (path.node.operator !== "&&") protect(path.get("left"));
+      return protect(path.get("right"));
+    }
+    if (path.isConditionalExpression()) {
+      protect(path.get("consequent"));
+      return protect(path.get("alternate"));
+    }
+    if (path.isCallExpression() || path.isOptionalCallExpression()) {
+      const callee = path.get("callee") as NodePath;
+      if (callee.isMemberExpression() || callee.isOptionalMemberExpression()) {
+        const { property, computed } = callee.node;
+        const method =
+          !computed && t.isIdentifier(property)
+            ? property.name
+            : t.isStringLiteral(property)
+              ? property.value
+              : "";
+        if (["at", "find", "findLast", "get"].includes(method))
+          protect(callee.get("object") as NodePath);
+      }
+      return;
+    }
     if (path.isMemberExpression() || path.isOptionalMemberExpression())
       return protect(path.get("object") as NodePath);
     if (
