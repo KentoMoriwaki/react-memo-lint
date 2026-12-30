@@ -288,7 +288,7 @@ export function Card({a,b,c}) {
     steps.set(rule, step);
   }
   const documented = [...guide.matchAll(/^\| ([\d.]+) +\| \[((?:no-|require-)[a-z-]+)\]/gm)];
-  assert.equal(steps.size, 12);
+  assert.equal(steps.size, 11);
   assert.deepEqual(steps, new Map(documented.map(([, step, rule]) => [rule, step])));
 });
 

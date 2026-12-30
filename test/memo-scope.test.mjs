@@ -392,7 +392,7 @@ export function Card({a,b,c}) {
   const item = build(a);
   const extra = build(c);
   const result = finish(item,b);
-  return <div data-x={result} data-y={extra} data-z={data} />;
+  return <div data-x={result} data-y={extra} data-z={data}>{data.map(i => <Row item={{i}} />)}</div>;
 }`;
   withProject({ [file]: source }, { manualMemoization: "forbid" }, (root) => {
     const lint = () => runOxlint(root, wide).diagnostics;
@@ -418,12 +418,7 @@ export function Card({a,b,c}) {
       }),
     );
     assert.deepEqual(steps(lint()), ["4.2", "5"]);
-    writeFileSync(
-      join(root, "src", file),
-      source
-        .replace("  const value = build(b);\n", "")
-        .replace("log(value), [value]", "log(build(b)), [b]"),
-    );
+    writeFileSync(join(root, "src", file), source.replace("item={{i}}", "item={i}"));
     assert.deepEqual(steps(lint()), ["5"]);
     runOxlint(root, wide, true);
     assert.deepEqual(lint(), []);

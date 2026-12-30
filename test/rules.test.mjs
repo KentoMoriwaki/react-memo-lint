@@ -39,6 +39,7 @@ test("the default preset uses canonical rule names and checks manual memo depend
       "unstable-hook-result",
       "no-unstable-hook-result",
       "flat-jsx-map",
+      "no-effect-derived-dependencies",
     ]) {
       assert.ok(!Object.hasOwn(plugin.rules, name), name);
     }
@@ -121,52 +122,6 @@ check(
     bad("function Component() { 'use no memo'; return <div/>; }"),
     bad("'use no memo'; export function Component() { return <div/>; }"),
     bad("function Component() { 'use no forget'; return <div/>; }"),
-  ],
-);
-
-check(
-  "no-effect-derived-dependencies",
-  [
-    "import {useEffect} from 'react'; function Comp({id}: Props){ useEffect(() => read(id), [id]); }",
-    "import {useEffect, useState} from 'react'; function Comp(props: Props){ const [count] = useState(0); const {id} = props; const alias = count; useEffect(() => read(id, alias), [id, alias]); }",
-    "import {useEffect} from 'react'; function Comp(){ const {data} = useQuery(); const item = data.item; useEffect(() => read(item.id), [item.id]); }",
-    "import * as R from 'react'; function Comp(props: Props){ R.useLayoutEffect(() => read(props.id), [props.id]); }",
-    "import {useEffect} from 'react'; function Comp(){ useEffect(() => connect(), []); }",
-    "import {useEffect} from 'react'; function Comp(props: Props){ useEffect(() => read(props.current), [props.current]); }",
-    "import React from 'react'; function Comp(props: Props){ const {useEffect: effect} = React; effect(() => read(props.id), [props.id]); }",
-    "function notReact(){ const val = 42; useEffect(() => read(val), [val]); }",
-  ],
-  [
-    bad(
-      "import {useEffect} from 'react'; function Comp({id}: Props){ const options = create(id); useEffect(() => connect(options), [options]); }",
-    ),
-    bad(
-      "import {useEffect as onEffect} from 'react'; function Comp(props: Props){ const key = JSON.stringify(props); onEffect(() => connect(key), [key]); }",
-    ),
-    bad(
-      "import {useLayoutEffect} from 'react'; function Comp({id}: Props){ const key = id + 'suffix'; useLayoutEffect(() => connect(key), [key]); }",
-    ),
-    bad(
-      "import {useEffect, useRef} from 'react'; function Comp(){ const ref = useRef(0); useEffect(() => read(ref.current), [ref.current]); }",
-    ),
-    bad(
-      "import {useEffect} from 'react'; function Comp({id}: Props){ const deps = [id]; useEffect(() => read(id), deps); }",
-    ),
-    bad(
-      "import {useEffect} from 'react'; function Comp(props: Props){ const {id, ...rest} = props; useEffect(() => read(rest), [rest]); }",
-    ),
-    bad(
-      "import {useEffect} from 'react'; function Comp(props: Props){ const {id = compute()} = props; useEffect(() => read(id), [id]); }",
-    ),
-    bad(
-      "import React from 'react'; function Comp(props: Props){ const {useEffect: effect} = React; const x = compute(props); effect(() => read(x), [x]); }",
-    ),
-    bad(
-      "import {useEffect} from 'react'; function Comp({id}: Props){ useEffect(() => read(id + 1), [id + 1]); }",
-    ),
-    bad(
-      "import {useEffect} from 'react'; function Comp({id}: Props){ const nested = {id}; const x = nested.id; useEffect(() => read(x), [x]); }",
-    ),
   ],
 );
 
@@ -341,22 +296,6 @@ test("native snapshots reuse unchanged text and keep unsaved edits when a file i
     assert.equal(updated.getSourceFile(view).text, code);
     assert.ok(copyType() & ts.TypeFlags.NumberLike);
   });
-});
-
-test("typed dependencies distinguish refs from ordinary props with a current property", () => {
-  const reports = oxlint({
-    "view.tsx": `import { useEffect } from "react";
-interface RefObject<T> { current: T }
-export function View({ref, plain}: {ref: RefObject<number>, plain: {current: number}}) {
-  useEffect(() => {}, [plain.current,
-    ref.current]);
-  return null;
-}`,
-  });
-  assert.deepEqual(
-    reports.filter((r) => r.rule === "no-effect-derived-dependencies").map((r) => r.line),
-    [5],
-  );
 });
 
 test("typed JSX map distinguishes primitive-returning calls, new references, and existing ones", () => {

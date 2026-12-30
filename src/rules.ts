@@ -8,17 +8,13 @@ import {
   componentName,
   definition,
   enclosingFunction,
-  hookCall,
   isFunction,
   propertyName,
-  reactAPI,
   unwrap,
   walk,
 } from "./ast.js";
 
 import { noManualMemoization } from "./no-manual-memoization.js";
-
-const effects = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
 
 function rule(name: RepairRule, message: string, create: CreateRule["create"]): CreateRule {
   return {
@@ -53,24 +49,6 @@ const noLintSuppression = rule(
   }),
 );
 
-function isRef(context: Context, expression: Node): boolean {
-  const source = context.sourceCode;
-  const aliases = new Set<Node>();
-  let node: MaybeNode = unwrap(expression);
-  while (node && !aliases.has(node)) {
-    if (node.type === "CallExpression" && reactAPI(source, node.callee) === "useRef") return true;
-    aliases.add(node);
-    const def = definition(source, node);
-    if (def?.type !== "Variable" || def.node.id.type !== "Identifier") break;
-    node = unwrap(def.node.init);
-  }
-  const nodes = [...aliases];
-  const typeOf = expressionTypes(context, nodes);
-  return nodes.some((n) =>
-    ["RefObject", "MutableRefObject"].includes(typeOf(n)?.getSymbol()?.name ?? ""),
-  );
-}
-
 // Rest patterns construct a new value; default initializers in local
 // destructuring can also compute a value instead of projecting the input.
 function derivedBinding(def: Definition) {
@@ -83,60 +61,6 @@ function derivedBinding(def: Definition) {
   }
   return false;
 }
-
-// An effect may depend on a direct binding or projection of a parameter or hook result,
-// but not on a value computed during render. Follow aliases/destructuring using lexical scopes.
-function dependencyOrigin(
-  context: Context,
-  expression: MaybeNode,
-  fn: FunctionNode | undefined,
-  seen = new Set<Node>(),
-  throughBinding = false,
-): boolean {
-  const source = context.sourceCode;
-  expression = unwrap(expression);
-  if (!expression || seen.has(expression)) return false;
-  seen.add(expression);
-  if (expression.type === "CallExpression") return throughBinding && hookCall(source, expression);
-  if (expression.type === "MemberExpression") {
-    if (propertyName(expression) === "current" && isRef(context, expression.object)) return false;
-    if (expression.computed && expression.property.type !== "Literal") return false;
-    return dependencyOrigin(context, expression.object, fn, seen, throughBinding);
-  }
-  if (expression.type !== "Identifier") return false;
-  const def = definition(source, expression);
-  if (def?.type === "Parameter") return def.node === fn && !derivedBinding(def);
-  if (def?.type === "Variable" && def.parent.kind === "const") {
-    if (derivedBinding(def)) return false;
-    if (enclosingFunction(source, def.node) !== fn) return false;
-    return dependencyOrigin(context, def.node.init, fn, seen, true);
-  }
-  return false;
-}
-
-const noEffectDerivedDependencies = rule(
-  "no-effect-derived-dependencies",
-  "effect だけの計算は中に移し、依存配列には props、state、安定した hook の戻り値かその要素を直接指定してください。",
-  (context) => {
-    const source = context.sourceCode;
-    return {
-      CallExpression(node) {
-        if (!effects.has(reactAPI(source, node.callee) ?? "") || node.arguments.length < 2) return;
-        const deps = unwrap(node.arguments[1]);
-        if (deps.type !== "ArrayExpression") {
-          context.report({ node: deps, messageId: "violation" });
-          return;
-        }
-        const fn = enclosingFunction(source, node);
-        for (const dep of deps.elements) {
-          if (!dep || !dependencyOrigin(context, dep, fn)) {
-            context.report({ node: dep ?? deps, messageId: "violation" });
-          }
-        }
-      },
-    };
-  },
-);
 
 type TypeOf = ReturnType<typeof expressionTypes>;
 
@@ -342,7 +266,6 @@ const noUnstableJsxMapProps = rule(
 export const rules = {
   "no-manual-memoization": noManualMemoization,
   "no-compiler-opt-out": noCompilerOptOut,
-  "no-effect-derived-dependencies": noEffectDerivedDependencies,
   "no-unstable-jsx-map-props": noUnstableJsxMapProps,
   "no-lint-suppression": noLintSuppression,
 };

@@ -1,5 +1,7 @@
 # 値の書き方で React Compiler のキャッシュは分かれるか
 
+以下は過去の Compiler の挙動を調べた実験記録。比較のために値を変換することは推奨しない。現在の修正手順は[メモ化が消えたときの直し方](selective-memo.md)を参照。
+
 `react-memo-lint` v0.5.1 同梱の Compiler（`0.163.0-memo-ir.1`、React 19、client）で調べた。小さな例では、`String()` や `Boolean()` だけで再計算を減らせた。一方、調査のきっかけになった実アプリの `closeEvent` では、**文字列の変換と関数の宣言位置の変更を組み合わせたときに、比較条件が 18 個から 4 個に減った。**
 
 ## 実アプリの `closeEvent` を再測定
@@ -97,14 +99,6 @@ if (/* 18 個のどれかが変わった */ changed) {
 ```
 
 v0.5.1 の `analyzeSource` は `closeEvent = t4` の代入位置から外側の 18 条件を返していた。この変更で、生成された一時変数が内側のキャッシュから来ていれば、その生成条件を返すようにした。**18 と表示されていた実例すべてに内側の条件があるとは限らない。** 元のコードで確認するときは、生成された関数を作る箇所までたどる。
-
-## 分かれないときの切り分け
-
-- **値が複数ある場合**。上の例から `selected` と追加 props を外し、`key = fmt(a)`、`label = fmt(b)`、`closeEvent`、`calc(key, label, view)` の順にした。`closeEvent` は `key, label, c, d` を読む。引数を片方だけ `String` で包んでも `[a, b, c, d, view]`。両方包むと `[c, d, key, label]` になった。
-- **オブジェクトが残る場合**。`selected` の代わりに `selected?.id ?? ""` を渡しても、試した例ではまとまりが残った。元から文字列 ID と空文字だけを扱う仕様なら、`String(selected?.id ?? "")` と `String(fmt(a))` の併用で `find` を `[events, id]` に分けられた。オブジェクト自体が必要なら文字列化は使えない。
-- **順序や hook を変える場合**。`key = fmt(a)`、`closeEvent`、`x = calc(key, view)` の例では、関数を `x` の後に置くだけで関数は 4 条件になったが、`fmt` と `calc` は `[a, view]` のまま。`useFmt(a)` にすると呼び出し側の関数は 4 条件、`calc` は `[key, view]`。ただし、`find` とその利用の間に hook を挟んだ例では `no-dropped-memoization` が 1 件出た。移動や切り出しの後も両方の診断を確認する。
-
-`String(undefined)` は `"undefined"`、`Boolean("false")` は `true`。変換によって値や型が変わる場合は適用しない。安い処理では追加の変換・比較・保存の方が重くなることもある。
 
 ## 合成例の再現方法
 

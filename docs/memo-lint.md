@@ -4,20 +4,19 @@
 
 **警告も含めて 1 → 2 → 3 → 4 の順で直す。同じ段の報告はまとめて直してよい。ただし、第 3 段で宣言前の参照を先に直すよう案内された単位は、その参照を直して再検査する。修正後に再検査し、上の段の報告が増えたらその変更を戻す。**
 
-| 手順 | 報告                                                              | 最初にすること                                                 |
-| ---- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| 1.1  | [no-lint-suppression](#no-lint-suppression)                       | 検査を隠すコメントを外す                                       |
-| 1.2  | [no-manual-memoization](#no-manual-memoization)                   | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す |
-| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)                       | opt-out を外す                                                 |
-| 1.4  | [require-hook-contract](#require-hook-contract)                   | 実装を確認して契約を書く（既定は警告）                         |
-| 1.5  | [require-hook-destructuring](#require-hook-destructuring)         | hook の戻り値を宣言時に分割する                                |
-| 2.1  | [no-bailout](#no-bailout)                                         | Compiler が断念した原因を直す                                  |
-| 2.2  | [require-compilation](#require-compilation)                       | 選ばれなかった関数の役割・名前・宣言位置を確認する             |
-| 3    | [no-dropped-memoization](#no-dropped-memoization)                 | リンク先の判定表でメモ化が消えた原因を上から調べる             |
-| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)                 | hook が必要とする値に絞る                                      |
-| 4.2  | [no-effect-derived-dependencies](#no-effect-derived-dependencies) | effect だけの計算を中に移す                                    |
-| 4.3  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map の 1 件分を子コンポーネントに移す                          |
-| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                         | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する         |
+| 手順 | 報告                                                      | 最初にすること                                                 |
+| ---- | --------------------------------------------------------- | -------------------------------------------------------------- |
+| 1.1  | [no-lint-suppression](#no-lint-suppression)               | 検査を隠すコメントを外す                                       |
+| 1.2  | [no-manual-memoization](#no-manual-memoization)           | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す |
+| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)               | opt-out を外す                                                 |
+| 1.4  | [require-hook-contract](#require-hook-contract)           | 実装を確認して契約を書く（既定は警告）                         |
+| 1.5  | [require-hook-destructuring](#require-hook-destructuring) | hook の戻り値を宣言時に分割する                                |
+| 2.1  | [no-bailout](#no-bailout)                                 | Compiler が断念した原因を直す                                  |
+| 2.2  | [require-compilation](#require-compilation)               | 選ばれなかった関数の役割・名前・宣言位置を確認する             |
+| 3    | [no-dropped-memoization](#no-dropped-memoization)         | リンク先の判定表でメモ化が消えた原因を上から調べる             |
+| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)         | hook が必要とする値に絞る                                      |
+| 4.2  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)   | map の 1 件分を子コンポーネントに移す                          |
+| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                 | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する         |
 
 ## 段ごとの進め方
 
@@ -365,12 +364,6 @@ return <Child items={data.items} />; // 許容
 
 `function useList() { return useItems(); }` のように参照を返すと、呼び出し元のコンポーネントに毎回新しい参照が渡る。呼び出し元での使い方が分からなくても、定義側で報告する。まず必要な値だけを返す。参照全体が必要なら、値を使う処理を子コンポーネントに移す。自作 hook が `<Child items={items} />` を返す場合、`items` を子の props に渡す箇所は報告しない。
 
-## no-effect-derived-dependencies
-
-> 第 1〜3 段が 0 件なら、[第 4 段](#段ごとの進め方)はまとめて直してよい。修正後に再検査し、第 1〜3 段の報告が増えたら戻す。
-
-依存配列には props、state、安定した hook の戻り値か、そのプロパティを直接指定する。このルールは依存値の作り方を調べる。hook の戻り値の安定性は [no-unstable-hook-input](#no-unstable-hook-input) が検査する。effect だけで必要な計算は effect の中に移す。
-
 ## no-unstable-jsx-map-props
 
 > 第 1〜3 段が 0 件なら、[第 4 段](#段ごとの進め方)はまとめて直してよい。修正後に再検査し、第 1〜3 段の報告が増えたら戻す。
@@ -392,7 +385,7 @@ npx oxlint --fix
 npx oxlint
 ```
 
-Oxlint 1.99.0 の `--fix` は複数の関数の提案をまとめて 1 巡分適用する。ほかのルールの修正も入りうるので差分を確認する。宣言の並び替えや宣言時の `String()` など、[再コンパイルで効果を確認した提案](memo-scope.md)を使う。提案のない計算は変更しない。自分で hook に切り出すと第 3 段の報告が再発することがある。
+Oxlint 1.99.0 の `--fix` は複数の関数の提案をまとめて 1 巡分適用する。ほかのルールの修正も入りうるので差分を確認する。[再コンパイルで比較条件の変化を確認した箇所](memo-scope.md)だけが提案の対象になる。提案のない計算は変更しない。自分で hook に切り出すと第 3 段の報告が再発することがある。
 
 `--fix` の実行結果だけで終了を判断しない。続く通常の検査で第 1〜4 段の報告が増えたら今回の変更を戻す。第 5 段に新たに出た報告も、最新の結果に基づいてまとめて直せる。安全な案が尽きたら[相談して止める](#判断に迷ったら)。報告が 0 件になったら[最後の確認](#段ごとの進め方)を行って終了する。
 
