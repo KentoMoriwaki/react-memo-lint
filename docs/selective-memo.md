@@ -9,6 +9,19 @@
 
 **`forbid` の `--fix` は custom hook を生成しない。** どの処理を一緒にテストしたいか、どの入力が一緒に変わるかはユースケースで変わる。人も AI も、切り出しの範囲・引数・名前を自分で決める。報告 1 件ごとに hook を 1 個作る必要はない。
 
+### 中でほかの hook を呼ばない custom hook
+
+**`selective` でも `forbid` でも、引数に応じて計算結果をメモ化するためだけの custom hook を書ける。** 例えば次の関数をモジュール直下に置くと、どちらのプリセットでも報告はなく、Compiler は `items` を比較して戻り値を再利用する。
+
+```ts
+export function useVisible(items: string[]) {
+  "use memo";
+  return items.filter(Boolean);
+}
+```
+
+この例で `"use memo"` を省くと、Compiler は `useVisible` をコンパイル対象に選ばない。一方、Oxlint は hook 名の関数を検査するため、どちらの設定でも [`react-memo/require-compilation`](memo-lint.md#hook-not-compiled) がエラーになる。
+
 ## 直す順番
 
 **手でコードを変える前に、プロジェクトのルートで次の 2 コマンドを順に実行する。** エディタや Vite で消失を見つけた場合も、AI に修正を任せる場合も同じ。
