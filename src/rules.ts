@@ -1,9 +1,9 @@
 import type { Context, CreateRule, Definition } from "@oxlint/plugins";
 import type { Node, MaybeNode, FunctionNode } from "./ast.js";
-import { expressionTypes } from "./types.js";
+import { expressionTypes, isPrimitive } from "./types.js";
 import { withRepair, type RepairRule } from "./repair.js";
 import { suppressesReact } from "./suppression.js";
-import { TypeFlags } from "typescript/sync";
+import { noEffectDerivedDependencies } from "./effect-dependencies.js";
 import {
   componentName,
   definition,
@@ -63,33 +63,6 @@ function derivedBinding(def: Definition) {
 }
 
 type TypeOf = ReturnType<typeof expressionTypes>;
-
-function isPrimitive(typeOf: TypeOf, expression: Node) {
-  expression = unwrap(expression);
-  if (expression.type === "Literal") return !("regex" in expression && expression.regex);
-  if (expression.type === "TemplateLiteral") return true;
-  if (
-    expression.type === "UnaryExpression" &&
-    ["+", "-", "~", "!", "typeof", "void", "delete"].includes(expression.operator)
-  )
-    return true;
-  if (expression.type === "BinaryExpression") return true;
-  const type = typeOf(expression);
-  if (!type) return false;
-  const primitive =
-    TypeFlags.StringLike |
-    TypeFlags.NumberLike |
-    TypeFlags.BooleanLike |
-    TypeFlags.BigIntLike |
-    TypeFlags.ESSymbolLike |
-    TypeFlags.Null |
-    TypeFlags.Undefined |
-    TypeFlags.Void |
-    TypeFlags.Never;
-  return (type.isUnionType() ? type.getTypes() : [type]).every(
-    (part) => (part.flags & primitive) !== 0,
-  );
-}
 
 function existingOrPrimitive(
   context: Context,
@@ -264,6 +237,7 @@ const noUnstableJsxMapProps = rule(
 );
 
 export const rules = {
+  "no-effect-derived-dependencies": noEffectDerivedDependencies,
   "no-manual-memoization": noManualMemoization,
   "no-compiler-opt-out": noCompilerOptOut,
   "no-unstable-jsx-map-props": noUnstableJsxMapProps,

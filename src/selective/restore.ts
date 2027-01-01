@@ -7,7 +7,7 @@ import type { Compilation } from "../compile.js";
 import type { Finding } from "../memo-lint/memo-lint.js";
 import { reactImport, type Edit } from "./edits.js";
 
-function hookReference(fn: Fn, hook: string, source: string) {
+export function hookReference(fn: Fn, hook: string, source: string) {
   const program = fn.scope.getProgramParent();
   for (const binding of Object.values(program.bindings)) {
     const local = binding.identifier.name;
@@ -72,7 +72,7 @@ interface Option {
 
 // Caching a builder's initial value would reuse the previous render's
 // accumulated contents. Follow local aliases, including property accesses.
-function mutated(binding: Binding, seen = new Set<Binding>()): boolean {
+export function mutated(binding: Binding, seen = new Set<Binding>()): boolean {
   if (seen.has(binding)) return false;
   seen.add(binding);
   return binding.referencePaths.some((ref) => {

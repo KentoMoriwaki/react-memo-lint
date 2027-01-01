@@ -39,7 +39,6 @@ test("the default preset uses canonical rule names and checks manual memo depend
       "unstable-hook-result",
       "no-unstable-hook-result",
       "flat-jsx-map",
-      "no-effect-derived-dependencies",
     ]) {
       assert.ok(!Object.hasOwn(plugin.rules, name), name);
     }
@@ -48,6 +47,7 @@ test("the default preset uses canonical rule names and checks manual memo depend
       assert.equal(preset["react-memo/" + name], "error");
     }
     for (const name of [
+      "no-effect-derived-dependencies",
       "no-dropped-memoization",
       "no-redundant-memoization",
       "require-hook-destructuring",

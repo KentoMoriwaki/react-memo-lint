@@ -1,4 +1,5 @@
-import type { Context, Node } from "@oxlint/plugins";
+import type { Context } from "@oxlint/plugins";
+import { unwrap, type Node } from "./ast.js";
 import type { Project } from "./project.js";
 import { setTimeout } from "node:timers";
 import { dirname, resolve } from "node:path";
@@ -9,6 +10,7 @@ import {
   formatDiagnostics,
   JsxEmit,
   ScriptTarget,
+  TypeFlags,
   type Program,
   type SyntheticProjectId,
   type Snapshot,
@@ -161,4 +163,31 @@ export function expressionTypes(context: Context, expressions: Node[]) {
     if (!types.has(expression)) load([expression]);
     return types.get(expression);
   };
+}
+
+export function isPrimitive(typeOf: ReturnType<typeof expressionTypes>, expression: Node) {
+  expression = unwrap(expression);
+  if (expression.type === "Literal") return !("regex" in expression && expression.regex);
+  if (expression.type === "TemplateLiteral") return true;
+  if (
+    expression.type === "UnaryExpression" &&
+    ["+", "-", "~", "!", "typeof", "void", "delete"].includes(expression.operator)
+  )
+    return true;
+  if (expression.type === "BinaryExpression") return true;
+  const type = typeOf(expression);
+  if (!type) return false;
+  const primitive =
+    TypeFlags.StringLike |
+    TypeFlags.NumberLike |
+    TypeFlags.BooleanLike |
+    TypeFlags.BigIntLike |
+    TypeFlags.ESSymbolLike |
+    TypeFlags.Null |
+    TypeFlags.Undefined |
+    TypeFlags.Void |
+    TypeFlags.Never;
+  return (type.isUnionType() ? type.getTypes() : [type]).every(
+    (part) => (part.flags & primitive) !== 0,
+  );
 }
