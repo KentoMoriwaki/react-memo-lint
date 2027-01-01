@@ -114,9 +114,14 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-### Effect の依存を検査する版への更新
+### v0.8.0 から v0.9.0 への更新
 
-追加設定は不要。両プリセットで Oxlint の報告が増えることがある。`npx oxlint --fix` の後で `npx oxlint` を実行し、残った箇所を[手順 4.3](docs/memo-lint.md#no-effect-derived-dependencies)に沿って直す。Vite での検査対象に変更はない。
+設定変更は不要。両プリセットで [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) の検査を緩めた。
+
+- **新たに許可** — `selectedId === id` などの真偽値、数値の計算、`query.trim()`、表示にも使う文字列はそのまま依存にできる。
+- **引き続きエラー** — レンダー中に計算したオブジェクト・配列・関数（`find` で選んだオブジェクトも含む）や、Effect 専用に組み立てた文字列は直接依存にできない。
+
+`devDependencies` の URL を [react-memo-lint-0.9.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.9.0/react-memo-lint-0.9.0.tgz) に変更し、依存関係をインストールしてロックファイルを更新する。`npx oxlint --fix` の差分を確認して `npx oxlint` で再検査し、残った報告は[手順 4.3](docs/memo-lint.md#no-effect-derived-dependencies)に沿って直す。
 
 ### v0.7.0 から v0.8.0 への更新
 
