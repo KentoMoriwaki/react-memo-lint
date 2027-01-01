@@ -42,31 +42,36 @@ npx oxlint src
 - **`react-memo/no-effect-derived-dependencies`** は、レンダー中に作った配列などを Effect の依存に使うと警告します。ソースと TypeScript の型情報で判定し、ビルドの Compiler には依存しません。専用設定がない場合は既定の型設定で解析します。実際に再取得が起きるかは、依存の変化と Effect の処理を確認してください。
 - **`react-memo/no-dropped-memoization`** は、同梱の Compiler が hook を含む単位のメモ化を断念すると警告します。キャッシュが残っていて、再計算の条件が広いだけなら警告しません。
 
+<a id="cart-total"></a>
+
 <details>
 <summary>動作確認用の例 — 価格の取得が止まらなくなる場合</summary>
 
-次のコードを `src/Panel.tsx` に保存して `npx oxlint src/Panel.tsx` を実行します。アプリを起動する必要はありません。
+次のコードを `src/CartTotal.tsx` に保存して `npx oxlint src/CartTotal.tsx` を実行します。`./api` がなくても試せるように、末尾に各商品の価格を 100 円として返す `fetchPrices` を置いています。再取得が続く例なので、画面には組み込まず lint だけ実行してください。
 
 ```tsx
 import { useEffect, useState } from "react";
 
 type Prices = Record<number, number>;
-type Props = { items: { id: number }[]; load: (ids: number[]) => Promise<Prices> };
 
-export function Panel({ items, load }: Props) {
+export function CartTotal({ items }: { items: { id: number }[] }) {
   const [prices, setPrices] = useState<Prices>({});
   const ids = items.map((item) => item.id);
   const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
 
   useEffect(() => {
-    load(ids).then(setPrices);
-  }, [ids, load]);
+    fetchPrices(ids).then(setPrices);
+  }, [ids]);
 
-  return total;
+  return <p>合計 {total}円</p>;
+}
+
+async function fetchPrices(ids: number[]): Promise<Prices> {
+  return Object.fromEntries(ids.map((id) => [id, 100]));
 }
 ```
 
-依存配列の `ids` に `no-effect-derived-dependencies` が出ます。同梱の Compiler は `ids` と `total` を一緒にキャッシュします。`load` が毎回新しいオブジェクトを返すと、`prices` の更新で `ids` も作り直され、再取得が続きます。Effect 内で取得用の ID を作り、依存を `[items, load]` にすると、価格の更新だけでは再取得しません。
+依存配列の `ids` に `no-effect-derived-dependencies` が出ます。同梱の Compiler は `ids` と `total` を一緒にキャッシュします。`fetchPrices` が毎回新しいオブジェクトを返すため、`prices` の更新で `ids` も作り直され、再取得が続きます。[取得用の ID を Effect 内で作り、依存を `[items]` にする](docs/memo-lint.md#no-effect-derived-dependencies)と、価格の更新だけでは再取得しません。
 
 元の例で `const ids = …` を `useState` の前に移して再検査すると、メモ化が消え、`no-dropped-memoization` も出ます。
 

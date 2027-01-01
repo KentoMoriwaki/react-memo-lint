@@ -5,20 +5,9 @@ import { test } from "node:test";
 import { reactMemoLintTrial } from "react-memo-lint";
 import { runOverride, runOxlint, withProject } from "./oxlint.mjs";
 
-const state = "const [prices, setPrices] = useState<Record<number, number>>({});";
-const ids = "const ids = items.map(item => item.id);";
-const panel = `import { useState, useEffect } from "react";
-export function Panel({ items, load }: {
-  items: { id: number }[];
-  load: (ids: number[]) => Promise<Record<number, number>>;
-}) {
-  ${state}
-  ${ids}
-  const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
-  useEffect(() => { load(ids).then(setPrices); }, [ids, load]);
-  return total;
-}`;
-const drop = panel.replace(`${state}\n  ${ids}`, `${ids}\n  ${state}`);
+const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+const cart = readme.split('<a id="cart-total"></a>')[1].split("```tsx\n")[1].split("\n```")[0];
+const drop = cart.replace(/(  const \[prices, setPrices\].*\n)(  const ids = .*\n)/, "$2$1");
 const effectRule = "no-effect-derived-dependencies";
 const dropRule = "no-dropped-memoization";
 
@@ -31,15 +20,15 @@ test("trial enables exactly two rules and excludes declarations", () => {
   assert.deepEqual(excludeFiles, ["**/*.d.ts", "**/*.d.mts", "**/*.d.cts"]);
 });
 
-test("trial warns on the Effect even with a cache, without project files", () => {
-  withProject({ "wide.tsx": panel, "drop.ts": drop }, {}, (root) => {
+test("trial checks the README cart with and without a cache, without project files", () => {
+  withProject({ "CartTotal.tsx": cart, "drop.tsx": drop }, {}, (root) => {
     unlinkSync(join(root, "react-memo.config.json"));
     unlinkSync(join(root, "tsconfig.json"));
     const { diagnostics } = runOverride(root, reactMemoLintTrial());
     assert.deepEqual(diagnostics.map((d) => [d.file, d.rule]).sort(), [
-      ["drop.ts", dropRule],
-      ["drop.ts", effectRule],
-      ["wide.tsx", effectRule],
+      ["CartTotal.tsx", effectRule],
+      ["drop.tsx", dropRule],
+      ["drop.tsx", effectRule],
     ]);
     for (const diagnostic of diagnostics) {
       assert.equal(diagnostic.severity, "warning");
@@ -64,7 +53,7 @@ export function View({ id, connect }) {
   useEffect(() => connect(options), [options, connect]);
   return null;
 }`,
-    "other.ts": drop,
+    "other.tsx": drop,
   };
   withProject(files, {}, (root) => {
     const trial = () => reactMemoLintTrial({ directories: ["src/feature"] });
