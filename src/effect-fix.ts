@@ -59,12 +59,14 @@ function construction(init: Node, typeOf: ReturnType<typeof expressionTypes>) {
   );
 }
 
+type Memo = "useMemo" | "useCallback";
+
 function proposal(
   path: NodePath<t.CallExpression>,
   name: string,
   source: string,
   forbid: boolean,
-  memo: boolean,
+  memo?: Memo,
 ): Edit[] | undefined {
   const fn = path.getFunctionParent();
   const binding = path.scope.getBinding(name);
@@ -90,7 +92,7 @@ function proposal(
   if (
     !init.node ||
     !(callback.isArrowFunctionExpression() || callback.isFunctionExpression()) ||
-    (!memo && (callback.node.async || callback.node.params.length)) ||
+    (memo !== "useCallback" && (callback.node.async || callback.node.params.length)) ||
     !deps.isArrayExpression() ||
     !deps.node.elements.every((e) => t.isIdentifier(e))
   )
@@ -122,9 +124,8 @@ function proposal(
   if (references.length !== 1) return;
   const text = (node: t.Node) => source.slice(node.start!, node.end!);
   const list = [...inputs].join(", ");
-  // Moving a declaration into a callback can allocate a new value per
-  // invocation. For memo dependencies only stabilize the original binding.
-  if (memo || binding.referencePaths.length !== inCallback.length + 1) {
+  // Moving into useCallback would allocate a new value per invocation.
+  if (memo === "useCallback" || binding.referencePaths.length !== inCallback.length + 1) {
     // Preserve sharing, including identity comparisons outside the Effect.
     // Never introduce a hook after a possible early return.
     if (
@@ -155,11 +156,16 @@ function proposal(
   }
   if (callback.scope.hasOwnBinding(name)) return;
   // Removing a statement between two expressions can change ASI.
-  if (
-    declaration.getNextSibling().node !== path.parentPath.node ||
-    !path.parentPath.isExpressionStatement()
-  )
-    return;
+  const next = declaration.getNextSibling();
+  if (memo === "useMemo") {
+    // Keep the evaluation order of unrelated statements and initializers.
+    if (
+      !next.isVariableDeclaration() ||
+      next.node.declarations.length !== 1 ||
+      next.node.declarations[0].init !== path.node
+    )
+      return;
+  } else if (!path.parentPath.isExpressionStatement() || next.node !== path.parentPath.node) return;
   const existing = new Set(deps.node.elements.map((e) => (e as t.Identifier).name));
   if ([...inputs].some((id) => existing.has(id))) return;
   const body = callback.node.body;
@@ -198,7 +204,7 @@ export function effectFix(
   call: ESTree.CallExpression,
   dep: Node,
   typeOf: ReturnType<typeof expressionTypes>,
-  memo = false,
+  memo?: Memo,
 ): FixFn | undefined {
   if (!project || dep.type !== "Identifier") return;
   const def = definition(context.sourceCode, dep);

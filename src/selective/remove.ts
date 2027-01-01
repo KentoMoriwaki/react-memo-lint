@@ -7,13 +7,14 @@ import { api, reactImport, type Edit } from "./edits.js";
 
 type Call = NodePath<t.CallExpression>;
 
-// Effect aliases must keep the same protections as the original import.
+// Hook aliases must keep the same protections as the original import.
 // Only follow const bindings, never evaluate an arbitrary callee.
 function reactName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
   if (seen.has(path.node)) return;
   seen.add(path.node);
   if (
     path.isTSAsExpression() ||
+    path.isTSInstantiationExpression() ||
     path.isTSTypeAssertion() ||
     path.isTSSatisfiesExpression() ||
     path.isTSNonNullExpression()
@@ -44,9 +45,9 @@ function reactName(path: NodePath, seen = new Set<t.Node>()): string | undefined
 }
 
 // A memo can be the stable hook result required by no-effect-derived-dependencies.
-// Keep it through const aliases and projections too. A generated JS comparison
-// alone cannot detect this source-level constraint.
-function effectInputs(ast: t.File) {
+// Protect inputs while the consuming hook exists, including aliases and
+// projections. The planner recomputes this set after each accepted removal.
+function dependencyInputs(ast: t.File) {
   const protectedBindings = new Set<Binding>();
   function protectDeps(call: Call) {
     let deps: NodePath | undefined = call.get("arguments")[1];
@@ -64,16 +65,12 @@ function effectInputs(ast: t.File) {
       return protect(path.get("object") as NodePath);
     if (
       path.isTSAsExpression() ||
+      path.isTSInstantiationExpression() ||
       path.isTSTypeAssertion() ||
       path.isTSNonNullExpression() ||
       path.isTSSatisfiesExpression()
     )
       return protect(path.get("expression") as NodePath);
-    if (path.isCallExpression()) {
-      const name = reactName(path.get("callee") as NodePath);
-      if (name === "useMemo" || name === "useCallback") protectDeps(path);
-      return;
-    }
     if (!path.isIdentifier()) return;
     const binding = path.scope.getBinding(path.node.name);
     if (!binding || protectedBindings.has(binding)) return;
@@ -84,7 +81,7 @@ function effectInputs(ast: t.File) {
     CallExpression(p) {
       if (p.node.arguments.length < 2) return;
       const name = reactName(p.get("callee") as NodePath) ?? "";
-      if (!/^use(Effect|LayoutEffect|InsertionEffect)$/.test(name)) return;
+      if (!/^use(Effect|LayoutEffect|InsertionEffect|Memo|Callback)$/.test(name)) return;
       protectDeps(p);
     },
   });
@@ -168,7 +165,7 @@ function unwrap(source: string, call: Call, hook: string, keep: Set<Binding>) {
 }
 
 export function removals(ast: t.File, source: string, compiled: Set<number>) {
-  const keep = effectInputs(ast);
+  const keep = dependencyInputs(ast);
   const proposals: { edits: Edit[]; label: string; loc: Position; typed: boolean }[] = [];
   traverse(ast, {
     CallExpression(call) {

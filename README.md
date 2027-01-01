@@ -180,11 +180,11 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 生成 JS が変わらず安全に外せる手動メモも、両設定で削除する。`selective` では残す手動メモの依存を検査し、`forbid` では残った手動メモ自体を報告する。`React.memo` の禁止、Compiler の最適化の見送りや対象漏れの検査は共通。
 
-両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) が既定のエラー。レンダー中に計算した参照や Effect 専用に組み立てた文字列は、Effect の中で計算し、元の値を依存配列に書く。`find` などで移動すると余計に同期する場合は[参照をメモ化する](docs/selective-memo.md#effect-の依存配列)。真偽値・数値の計算、`trim()`、表示にも使う文字列は外に残せる。
+**Effect・`useMemo`・`useCallback` では、計算は中で行い、依存配列には元の値を書く。** レンダー中に計算したオブジェクト・配列・関数を直接依存にすると、両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) のエラーになる。Effect がない場合も検査する。
 
-**Effect が依存する参照を `useMemo` / `useCallback` で作るときは、途中の依存配列にも同じ規則が適用される。** 例えば `[query]` の Effect で `query` が `ids` に依存するなら、[`ids` の計算を中に移すか、`ids` もメモ化する](docs/memo-lint.md#effect-に届くメモの依存配列)。Effect に届かないメモの比較条件が広いだけでは、このルールは報告しない。
+例えば `items` から作った `ids` を `useMemo` で使うなら、[`ids` の計算を中に移して `[items]` にする](docs/memo-lint.md#手動メモの依存配列)。ほかでも同じ参照が必要な場合や、`find` などで移動すると余計に同期する場合は[その参照もメモ化する](docs/selective-memo.md#依存配列)。真偽値・数値・通常の文字列は外に残せる。[比較用やその処理専用に組み立てた文字列](docs/memo-lint.md#依存に使う文字列)は元の値に戻す。
 
-お試し用の `reactMemoLintTrial()` でも、途中の依存配列の `ids` に警告が出る。`--fix` を付けても、このプリセットはコードを変更しない。
+お試し用の `reactMemoLintTrial()` でも、Effect・`useMemo`・`useCallback` の依存配列を同じ基準で検査し、警告する。`--fix` を付けても、このプリセットはコードを変更しない。
 
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 

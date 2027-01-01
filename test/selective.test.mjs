@@ -874,3 +874,26 @@ export function View({a}) {
   assert.equal(proposal(source), undefined);
   assert.ok(proposal(source.replace("React.useEffect(() => run(), [run]);", "read(run);")));
 });
+
+test("fix keeps a shared input of a standalone memo even when the generated JS is identical", () => {
+  const source =
+    lib +
+    `import {useMemo} from "react";
+export function View({a,x}) {
+  const options={a};
+  const run=useMemo(()=>({options}),[options]);
+  const total=read(run,x);
+  return read(total,options);
+}`;
+  withProject({ [file]: source }, config, (root) => {
+    const read = () => readFileSync(join(root, "src", file), "utf8");
+    runOxlint(root, {}, true);
+    const fixed = read();
+    assert.match(fixed, /options=useMemo\(.*\[a\]/);
+    assert.equal(compileSource(file, source).code, compileSource(file, fixed).code);
+    assert.equal(proposal(fixed), undefined);
+    runOxlint(root, {}, true);
+    assert.equal(read(), fixed);
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+  });
+});
