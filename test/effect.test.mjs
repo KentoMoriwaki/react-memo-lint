@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
+import { reactMemoLintTrial } from "react-memo-lint";
+import { oxlint, runOverride, runOxlint, withProject } from "./oxlint.mjs";
 
 const rule = "no-effect-derived-dependencies";
 const only = (reports) => reports.filter((d) => d.rule === rule);
@@ -482,4 +483,46 @@ test("distinguish Effect-only and shared strings in callback dependencies", () =
     },
     ["only.tsx"],
   );
+});
+
+test("trial reports upstream memo and callback inputs without fixes or repair steps", () => {
+  const source = `import { useEffect, useCallback, useMemo } from "react";
+export function View({ id, send }: { id: number; send: (value: unknown) => void }) {
+  const options = { id };
+  const box = useMemo(() => ({ options }), [options]);
+  const ids = [id];
+  const run = useCallback(() => send([box, ids]), [box, ids, send]);
+  useEffect(() => run(), [run]);
+  return null;
+}`;
+  for (const configured of [false, true]) {
+    withProject({ "view.tsx": source, "react.d.ts": reactTypes }, {}, (root) => {
+      if (!configured) {
+        unlinkSync(join(root, "react-memo.config.json"));
+        unlinkSync(join(root, "tsconfig.json"));
+      }
+      const read = () => readFileSync(join(root, "src/view.tsx"), "utf8");
+      const trial = (fix) =>
+        runOverride(root, reactMemoLintTrial(), fix).diagnostics.sort((a, b) => a.line - b.line);
+      const reports = trial(false);
+      assert.deepEqual(
+        reports.map((d) => [d.rule, d.severity, d.line]),
+        [
+          [rule, "warning", 4],
+          [rule, "warning", 6],
+        ],
+      );
+      assert.match(reports[0].message, /Effect が依存する useMemo/);
+      assert.match(reports[1].message, /Effect が依存する useCallback/);
+      for (const report of reports) assert.doesNotMatch(report.message, /--fix|自動修正|手順|{{/);
+      assert.deepEqual(trial(true), reports);
+      assert.equal(read(), source);
+      if (configured) {
+        runOxlint(root, {}, true);
+        assert.match(read(), /options = useMemo/);
+        assert.match(read(), /ids = useMemo/);
+        assert.deepEqual(runOxlint(root).diagnostics, []);
+      }
+    });
+  }
 });

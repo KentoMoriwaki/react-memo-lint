@@ -198,7 +198,7 @@ export function effectFix(
   call: ESTree.CallExpression,
   dep: Node,
   typeOf: ReturnType<typeof expressionTypes>,
-  memo: boolean,
+  memo = false,
 ): FixFn | undefined {
   if (!project || dep.type !== "Identifier") return;
   const def = definition(context.sourceCode, dep);

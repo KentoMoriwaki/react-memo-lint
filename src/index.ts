@@ -1,5 +1,6 @@
 import { declarationExtensions, loadProject, sourceExtensions } from "./project.js";
 import plugin from "./oxlint.js";
+import { reportOnly } from "./repair.js";
 
 export type Severity = "off" | "warn" | "error";
 
@@ -19,6 +20,25 @@ const optional = [
   "void-use-memo",
 ];
 
+function sources(directories: string[]) {
+  return {
+    files: directories.map((dir) => `${dir}/**/*.{${sourceExtensions.join(",")}}`),
+    excludeFiles: declarationExtensions.map((ext) => `**/*.d.${ext}`),
+    jsPlugins: ["react-memo-lint/oxlint"],
+  };
+}
+
+/** Two warning-only rules for an existing build. Runs without project config and never autofixes. */
+export function reactMemoLintTrial({ directories = ["src"] }: { directories?: string[] } = {}) {
+  return {
+    ...sources(directories),
+    rules: {
+      "react-memo/no-dropped-memoization": ["warn", reportOnly],
+      "react-memo/no-effect-derived-dependencies": ["warn", reportOnly],
+    } satisfies Record<string, ["warn", typeof reportOnly]>,
+  };
+}
+
 /** An Oxlint override that runs the preset on the project's directories. */
 export function reactMemoLint({
   root = process.cwd(),
@@ -37,9 +57,7 @@ export function reactMemoLint({
   const { directories, manualMemoization } = loadProject(root);
   const excluded = new Set([...optional, ...(manualMemoization === "selective" ? [] : selective)]);
   return {
-    files: directories.map((dir) => `${dir}/**/*.{${sourceExtensions.join(",")}}`),
-    excludeFiles: declarationExtensions.map((ext) => `**/*.d.${ext}`),
-    jsPlugins: ["react-memo-lint/oxlint"],
+    ...sources(directories),
     rules: {
       ...Object.fromEntries<Severity>(
         Object.keys(plugin.rules)

@@ -6,7 +6,7 @@ import { hookName } from "../ast.js";
 import { compileSource, unselectedTargets } from "../compile.js";
 import { targetsIn } from "../inventory.js";
 import { programFor } from "../types.js";
-import { fixDroppedFirst, fixFirst, withRepair } from "../repair.js";
+import { fixDroppedFirst, fixFirst, reportOnly, reportOnlySchema, withRepair } from "../repair.js";
 import { perText } from "../per-text.js";
 import { findProject } from "../project.js";
 import { check, type ScopeSuggestion } from "../memo-scope/check.js";
@@ -110,19 +110,33 @@ function dropMessage(
 }
 
 function memoRule(rule: string): CreateRule {
+  const drop = rule === "no-dropped-memoization";
   return {
     meta: {
       type: "problem",
-      schema: [],
-      fixable: rule === "no-dropped-memoization" ? "code" : undefined,
+      schema: drop ? reportOnlySchema : [],
+      fixable: drop ? "code" : undefined,
     },
     create(context) {
       return {
         Program(node) {
+          if (drop && context.options[0] === reportOnly) {
+            const file = resolve(context.filename);
+            const { text } = context.sourceCode;
+            const result = compileSource(file, text, { memoIr: true });
+            for (const finding of analyze(file, text, result, undefined, { droppedOnly: true })) {
+              context.report({
+                node,
+                loc: finding.loc ?? node.loc.start,
+                message: "同梱の React Compiler でメモ化の消失を検出しました。" + finding.message,
+              });
+            }
+            return;
+          }
           let offered = false;
           for (const finding of findings(context, rule)) {
             if (finding.rule !== rule) continue;
-            const repair = rule === "no-dropped-memoization" ? repairPlan(context) : undefined;
+            const repair = drop ? repairPlan(context) : undefined;
             const edit = repair?.edit;
             const primary =
               !offered &&

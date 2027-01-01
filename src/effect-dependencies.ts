@@ -11,7 +11,7 @@ import {
   type Node,
 } from "./ast.js";
 import { findProject } from "./project.js";
-import { withRepair } from "./repair.js";
+import { reportOnly, reportOnlySchema, withRepair } from "./repair.js";
 import { expressionTypes, isPrimitive } from "./types.js";
 import { effectString } from "./effect-string.js";
 import { effectFix } from "./effect-fix.js";
@@ -20,16 +20,16 @@ const effects = new Set(["useEffect", "useInsertionEffect", "useLayoutEffect"]);
 
 type TypeOf = ReturnType<typeof expressionTypes>;
 type Memo = "useMemo" | "useCallback";
-type Collect = (call: ESTree.CallExpression, fn: FunctionNode, memo?: Memo) => void;
+type Memos = Map<ESTree.CallExpression, { fn: FunctionNode; name: Memo }>;
 
 // Follow projections and local aliases back to the render that created the value.
 // A rest binding allocates, even if the source itself is a prop or hook result.
-function derived(
+function isDerived(
+  memos: Memos,
   source: SourceCode,
   typeOf: TypeOf,
   fn: FunctionNode,
   value: Node,
-  collect: Collect,
   seen = new Set<Node>(),
 ): boolean {
   let node: MaybeNode = unwrap(value);
@@ -44,7 +44,7 @@ function derived(
     if (node.type === "CallExpression") {
       const name = reactAPI(source, node.callee);
       if (name !== "useMemo" && name !== "useCallback") return !hookCall(source, node);
-      collect(node, fn, name);
+      memos.set(node, { fn, name });
       return false;
     }
     if (node.type !== "Identifier") return true;
@@ -61,7 +61,7 @@ function derived(
       if (p.type === "RestElement") return true;
       if (
         p.type === "AssignmentPattern" &&
-        derived(source, typeOf, fn, p.right, collect, new Set(seen))
+        isDerived(memos, source, typeOf, fn, p.right, new Set(seen))
       )
         return true;
     }
@@ -74,60 +74,49 @@ function derived(
 
 const rule = "no-effect-derived-dependencies";
 
+const messages = {
+  violation:
+    "レンダー中に計算した参照です。Effect の中で計算し、依存配列には計算元の値を指定してください。" +
+    "find のように移動すると余計に動く場合や、参照を共有する場合は {{boundary}} でメモ化してください。",
+  string:
+    "Effect 専用の文字列は Effect の中で組み立て、比較専用なら取り除いてください。" +
+    "依存配列には元の値を指定してください。再取得や再接続が増えたら、差分比較と後始末の例を確認してください。",
+  opaque:
+    "Effect の依存を確認できません。依存配列をその場で書き、展開せずに各要素を指定してください。",
+};
+
 export const noEffectDerivedDependencies: CreateRule = {
   meta: {
     type: "problem",
-    schema: [],
+    schema: reportOnlySchema,
     fixable: "code",
-    messages: {
-      violation: withRepair(
-        rule,
-        "レンダー中に計算した参照です。Effect の中で計算し、依存配列には計算元の値を指定してください。" +
-          "find のように移動すると余計に動く場合や、参照を共有する場合は {{boundary}} でメモ化してください。",
-      ),
-      memo: withRepair(
-        rule,
-        "Effect が依存する {{hook}} の依存配列に、レンダー中に計算した参照があります。" +
-          "{{inside}} の中で計算し、依存配列には計算元の値を指定してください。参照を共有する場合は {{boundary}} でメモ化してください。",
-      ),
-      string: withRepair(
-        rule,
-        "Effect 専用の文字列は {{inside}} の中で組み立て、比較専用なら取り除いてください。" +
-          "依存配列には元の値を指定してください。再取得や再接続が増えたら、差分比較と後始末の例を確認してください。",
-      ),
-      opaque: withRepair(
-        rule,
-        "{{target}} の依存を確認できません。依存配列をその場で書き、展開せずに各要素を指定してください。",
-      ),
-    },
+    messages: Object.fromEntries(
+      Object.entries(messages).map(([id, text]) => [id, withRepair(rule, text)]),
+    ),
   },
   create(context) {
+    const readOnly = context.options[0] === reportOnly;
+    // The staged repair guide assumes the build also runs the bundled Compiler.
+    const diagnostic = (messageId: keyof typeof messages) =>
+      readOnly ? { message: messages[messageId] } : { messageId };
     const source = context.sourceCode;
-    const effectCalls = new Set<Node>();
-    const inputs: { call: ESTree.CallExpression; fn: FunctionNode; dep: Node; memo?: Memo }[] = [];
-    const visited = new Set<Node>();
-    const collect: Collect = (call, fn, memo) => {
-      if (visited.has(call)) return;
-      visited.add(call);
-      const deps = unwrap(call.arguments[1]);
-      const opaque = (node: Node) =>
-        context.report({
-          node,
-          messageId: "opaque",
-          data: { target: memo ? "Effect が依存する " + memo : "Effect" },
-        });
-      if (deps?.type !== "ArrayExpression") return opaque(deps ?? call);
-      for (const dep of deps.elements) {
-        if (!dep || dep.type === "SpreadElement") opaque(dep ?? deps);
-        else inputs.push({ call, fn, dep, memo });
-      }
-    };
+    const calls = new Set<Node>();
+    const inputs: { call: ESTree.CallExpression; fn: FunctionNode; dep: Node }[] = [];
     return {
       CallExpression(call) {
         if (!effects.has(reactAPI(source, call.callee) ?? "")) return;
-        effectCalls.add(call);
+        calls.add(call);
+        if (call.arguments.length < 2) return;
         const fn = enclosingFunction(source, call);
-        if (fn && call.arguments.length >= 2) collect(call, fn);
+        if (!fn) return;
+        const deps = unwrap(call.arguments[1]);
+        if (deps.type !== "ArrayExpression")
+          return context.report({ node: deps, ...diagnostic("opaque") });
+        for (const dep of deps.elements) {
+          if (!dep || dep.type === "SpreadElement")
+            context.report({ node: dep ?? deps, ...diagnostic("opaque") });
+          else inputs.push({ call, fn, dep });
+        }
       },
       "Program:exit"() {
         if (!inputs.length) return;
@@ -137,22 +126,63 @@ export const noEffectDerivedDependencies: CreateRule = {
         );
         const project = findProject(dirname(context.filename));
         const forbid = project?.manualMemoization === "forbid";
+        // Shared memos need only one check, even across multiple Effects.
+        // Iteration also visits upstream memos added while checking their users.
+        const memos: Memos = new Map();
+        const derived = isDerived.bind(null, memos);
         const boundary = forbid
           ? '"use memo" 付きの custom hook'
           : "`useMemo`（関数なら `useCallback`）";
-        // Only follow explicit deps of memos reached from an Effect. Shared
-        // memos append their inputs to this worklist once, even across Effects.
-        for (const { call, fn, dep, memo } of inputs) {
-          const inside = memo && !forbid ? memo : "Effect";
-          if (effectString(source, dep, fn, effectCalls, typeOf)) {
-            context.report({ node: dep, messageId: "string", data: { inside } });
-          } else if (derived(source, typeOf, fn, dep, collect)) {
+        for (const { call, fn, dep } of inputs) {
+          if (effectString(source, dep, fn, calls, typeOf)) {
+            context.report({ node: dep, ...diagnostic("string") });
+          } else if (derived(source, typeOf, fn, dep)) {
             context.report({
               node: dep,
-              messageId: memo ? "memo" : "violation",
-              data: { hook: memo, inside, boundary },
-              fix: effectFix(context, project, call, dep, typeOf, !!memo),
+              ...diagnostic("violation"),
+              data: { boundary },
+              fix: readOnly ? undefined : effectFix(context, project, call, dep, typeOf),
             });
+          }
+        }
+
+        for (const [call, { fn, name }] of memos) {
+          const report = (node: Node, text: string, fixable = false) =>
+            context.report({
+              node,
+              message: readOnly ? text : withRepair(rule, text),
+              fix:
+                !readOnly && fixable
+                  ? effectFix(context, project, call, node, typeOf, true)
+                  : undefined,
+            });
+          const opaque = (node: Node) =>
+            report(
+              node,
+              `Effect が依存する ${name} の依存を確認できません。依存配列をその場で書き、展開せずに各要素を指定してください。`,
+            );
+          const deps = unwrap(call.arguments[1]);
+          if (deps?.type !== "ArrayExpression") {
+            opaque(deps ?? call);
+            continue;
+          }
+          const inside = forbid ? "Effect" : name;
+          for (const dep of deps.elements) {
+            if (!dep || dep.type === "SpreadElement") {
+              opaque(dep ?? deps);
+            } else if (effectString(source, dep, fn, calls, typeOf)) {
+              report(
+                dep,
+                `Effect 専用の文字列は ${inside} の中で組み立て、比較専用なら取り除いてください。依存配列には元の値を指定してください。`,
+              );
+            } else if (derived(source, typeOf, fn, dep)) {
+              report(
+                dep,
+                `Effect が依存する ${name} の依存配列に、レンダー中に計算した参照があります。` +
+                  `${inside} の中で計算し、依存配列には計算元の値を指定してください。参照を共有する場合は ${boundary} でメモ化してください。`,
+                true,
+              );
+            }
           }
         }
       },

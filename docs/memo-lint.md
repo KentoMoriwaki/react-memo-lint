@@ -379,7 +379,27 @@ return <Child items={data.items} />; // 許容
 
 両設定の Oxlint で既定のエラー。React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` を検査する。依存配列はその場で書き、各要素を展開せずに列挙する。依存配列を省略した Effect は対象外。
 
-**依存配列には Effect が読む props・state・関数などのリアクティブな値を書く。** 実行回数を絞るために依存を省かない。まず計算を Effect の中に移す。例えば、一覧の取得や接続を始めて停止関数を返す `start` には、次のように ID を渡す。
+**依存配列には Effect が読む props・state・関数などのリアクティブな値を書く。** 実行回数を絞るために依存を省かない。まず計算を Effect の中に移す。
+
+例えば [README の `CartTotal`](../README.md#cart-total) では、レンダー中に作った `ids` を取得と合計金額の計算に使っている。Compiler が `ids` と `total` を一緒にキャッシュすると、価格の更新で `ids` が作り直され、次の取得が始まる。現在のキャッシュ条件や setter の有無にかかわらず検査する。
+
+README の `CartTotal` 関数だけを次のように置き換える。合計は `items` から直接計算し、取得用の `ids` は Effect 内で作る。`fetchPrices` はモジュール直下の関数なので、依存は `[items]` だけになる。
+
+```tsx
+export function CartTotal({ items }: { items: { id: number }[] }) {
+  const [prices, setPrices] = useState<Prices>({});
+  const total = items.reduce((sum, item) => sum + (prices[item.id] ?? 0), 0);
+
+  useEffect(() => {
+    const ids = items.map((item) => item.id);
+    fetchPrices(ids).then(setPrices);
+  }, [items]);
+
+  return <p>合計 {total}円</p>;
+}
+```
+
+一方、一覧の取得や接続を始めて停止関数を返す `start` を props で受け取る場合は、`start` も依存に含める。
 
 ```tsx
 useEffect(() => {
@@ -387,8 +407,6 @@ useEffect(() => {
   return start(ids);
 }, [items, start]);
 ```
-
-レンダー中に作った `ids` を依存にすると、表示用の合計金額の計算を加えただけで、Compiler が価格も一緒に比較することがある。価格の取得で `ids` が作り直され、次の取得が始まり得る。現在のキャッシュ条件や setter の有無にかかわらず検査する。
 
 ### 依存に使う参照
 
