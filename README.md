@@ -110,6 +110,8 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 両設定で [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) が既定のエラー。レンダー中に計算した参照や Effect 専用に組み立てた文字列は、Effect の中で計算し、元の値を依存配列に書く。`find` などで移動すると余計に同期する場合は[参照をメモ化する](docs/selective-memo.md#effect-の依存配列)。真偽値・数値の計算、`trim()`、表示にも使う文字列は外に残せる。
 
+**Effect が依存する参照を `useMemo` / `useCallback` で作るときは、途中の依存配列にも同じ規則が適用される。** 例えば `[query]` の Effect で `query` が `ids` に依存するなら、[`ids` の計算を中に移すか、`ids` もメモ化する](docs/memo-lint.md#effect-に届くメモの依存配列)。Effect に届かないメモの比較条件が広いだけでは、このルールは報告しない。
+
 `reactMemoLint()` は React Hooks・Compiler 由来のルールと[独自ルール](docs/memo-lint.md)をまとめて設定する。同じルールを別のプラグインでも有効にしている場合は重複を外す。公式由来のルールは元の名前を使い、独自ルールは `no-*`（禁止）か `require-*`（必須）で始まる。設定の名前空間はすべて `react-memo/`。
 
 `react-memo/require-hook-destructuring` は、`useState` などの戻り値を宣言時に分割するよう求める。例えば `const [count] = useState(0)` と書く。自作 hook も [`contracts`](docs/memo-lint.md#require-hook-contract) に `returns: "unstable"` と空でない `props` を指定すると対象になる。

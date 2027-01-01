@@ -9,7 +9,7 @@ type Call = NodePath<t.CallExpression>;
 
 // Effect aliases must keep the same protections as the original import.
 // Only follow const bindings, never evaluate an arbitrary callee.
-function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
+function reactName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
   if (seen.has(path.node)) return;
   seen.add(path.node);
   if (
@@ -18,8 +18,8 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
     path.isTSSatisfiesExpression() ||
     path.isTSNonNullExpression()
   )
-    return effectName(path.get("expression") as NodePath, seen);
-  if (path.isMemberExpression() && effectName(path.get("object") as NodePath, seen) === "*") {
+    return reactName(path.get("expression") as NodePath, seen);
+  if (path.isMemberExpression() && reactName(path.get("object") as NodePath, seen) === "*") {
     const p = path.node.property;
     if (!path.node.computed && t.isIdentifier(p)) return p.name;
     if (t.isStringLiteral(p)) return p.value;
@@ -31,7 +31,7 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
   if (!decl.isVariableDeclarator() || binding.kind !== "const") return reactImport(decl);
   const init = decl.get("init");
   if (!init.node) return;
-  const name = effectName(init as NodePath, seen);
+  const name = reactName(init as NodePath, seen);
   if (t.isIdentifier(decl.node.id)) return name;
   if (name === "*" && t.isObjectPattern(decl.node.id)) {
     for (const prop of decl.node.id.properties) {
@@ -48,6 +48,17 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
 // alone cannot detect this source-level constraint.
 function effectInputs(ast: t.File) {
   const protectedBindings = new Set<Binding>();
+  function protectDeps(call: Call) {
+    let deps: NodePath | undefined = call.get("arguments")[1];
+    while (
+      deps?.isTSAsExpression() ||
+      deps?.isTSTypeAssertion() ||
+      deps?.isTSSatisfiesExpression() ||
+      deps?.isTSNonNullExpression()
+    )
+      deps = deps.get("expression") as NodePath;
+    if (deps?.isArrayExpression()) for (const element of deps.get("elements")) protect(element);
+  }
   function protect(path: NodePath<t.Node | null | undefined>) {
     if (path.isMemberExpression() || path.isOptionalMemberExpression())
       return protect(path.get("object") as NodePath);
@@ -58,6 +69,11 @@ function effectInputs(ast: t.File) {
       path.isTSSatisfiesExpression()
     )
       return protect(path.get("expression") as NodePath);
+    if (path.isCallExpression()) {
+      const name = reactName(path.get("callee") as NodePath);
+      if (name === "useMemo" || name === "useCallback") protectDeps(path);
+      return;
+    }
     if (!path.isIdentifier()) return;
     const binding = path.scope.getBinding(path.node.name);
     if (!binding || protectedBindings.has(binding)) return;
@@ -67,17 +83,9 @@ function effectInputs(ast: t.File) {
   traverse(ast, {
     CallExpression(p) {
       if (p.node.arguments.length < 2) return;
-      const name = effectName(p.get("callee") as NodePath) ?? "";
+      const name = reactName(p.get("callee") as NodePath) ?? "";
       if (!/^use(Effect|LayoutEffect|InsertionEffect)$/.test(name)) return;
-      let deps: NodePath | undefined = p.get("arguments")[1];
-      while (
-        deps?.isTSAsExpression() ||
-        deps?.isTSTypeAssertion() ||
-        deps?.isTSSatisfiesExpression() ||
-        deps?.isTSNonNullExpression()
-      )
-        deps = deps.get("expression") as NodePath;
-      if (deps?.isArrayExpression()) for (const element of deps.get("elements")) protect(element);
+      protectDeps(p);
     },
   });
   return protectedBindings;

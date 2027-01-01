@@ -64,6 +64,7 @@ function proposal(
   name: string,
   source: string,
   forbid: boolean,
+  memo: boolean,
 ): Edit[] | undefined {
   const fn = path.getFunctionParent();
   const binding = path.scope.getBinding(name);
@@ -89,8 +90,7 @@ function proposal(
   if (
     !init.node ||
     !(callback.isArrowFunctionExpression() || callback.isFunctionExpression()) ||
-    callback.node.async ||
-    callback.node.params.length ||
+    (!memo && (callback.node.async || callback.node.params.length)) ||
     !deps.isArrayExpression() ||
     !deps.node.elements.every((e) => t.isIdentifier(e))
   )
@@ -122,7 +122,9 @@ function proposal(
   if (references.length !== 1) return;
   const text = (node: t.Node) => source.slice(node.start!, node.end!);
   const list = [...inputs].join(", ");
-  if (binding.referencePaths.length !== inCallback.length + 1) {
+  // Moving a declaration into a callback can allocate a new value per
+  // invocation. For memo dependencies only stabilize the original binding.
+  if (memo || binding.referencePaths.length !== inCallback.length + 1) {
     // Preserve sharing, including identity comparisons outside the Effect.
     // Never introduce a hook after a possible early return.
     if (
@@ -196,6 +198,7 @@ export function effectFix(
   call: ESTree.CallExpression,
   dep: Node,
   typeOf: ReturnType<typeof expressionTypes>,
+  memo: boolean,
 ): FixFn | undefined {
   if (!project || dep.type !== "Identifier") return;
   const def = definition(context.sourceCode, dep);
@@ -216,7 +219,7 @@ export function effectFix(
   traverse(parse(filename, text), {
     CallExpression(p) {
       if (p.node.start !== call.range[0]) return;
-      edits = proposal(p, dep.name, text, project.manualMemoization === "forbid");
+      edits = proposal(p, dep.name, text, project.manualMemoization === "forbid", memo);
       p.stop();
     },
   });

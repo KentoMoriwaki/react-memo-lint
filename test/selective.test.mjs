@@ -857,3 +857,20 @@ export function useRows() { return useData() ?? []; }
   assert.equal(analysis(edit.source).dropped.length, 1);
   assert.equal(plan(file, edit.source, forbid), undefined);
 });
+
+test("keep an indirect Effect input even if removing its memo gives identical JS", () => {
+  const source =
+    lib +
+    `import React from "react";
+export function View({a}) {
+  const options = React.useMemo(() => ({a}), [a]);
+  const alias = options;
+  const run = React.useCallback(() => read(alias), [alias]);
+  React.useEffect(() => run(), [run]);
+  return <p>{options.a}</p>;
+}`;
+  const unwrapped = source.replace("React.useMemo(() => ({a}), [a])", "{a}");
+  assert.equal(compileSource(file, source).code, compileSource(file, unwrapped).code);
+  assert.equal(proposal(source), undefined);
+  assert.ok(proposal(source.replace("React.useEffect(() => run(), [run]);", "read(run);")));
+});

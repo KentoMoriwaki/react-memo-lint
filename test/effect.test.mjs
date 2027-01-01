@@ -8,6 +8,7 @@ const rule = "no-effect-derived-dependencies";
 const only = (reports) => reports.filter((d) => d.rule === rule);
 const both = [{ manualMemoization: "selective" }, { manualMemoization: "forbid" }];
 const reactTypes = `declare module "react" {
+  export function useCallback<T>(fn:T,deps:readonly unknown[]):T;
   export function useMemo<T>(factory:()=>T,deps:readonly unknown[]):T;
   export function useEffect(cb:()=>void|(()=>void),deps:readonly unknown[]):void;
   export function useState<T>(initial:T):[T,(next:T)=>void];
@@ -336,4 +337,149 @@ export function View({items,id}:{items:Item[],id:number}){
       assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
     });
   }
+});
+
+test("trace only memo dependencies that feed Effects, once per dependency site", () => {
+  const chain = panel(`
+  const {useMemo: useBox} = React;
+  const raw = items.map(i=>i.id);
+  const box = useBox(()=>({raw}), [raw] as const);
+  const {raw: ids} = box;
+  const action = React.useCallback(()=>read(ids), [ids]);
+  const alias = action!;
+  const wrapped = useMemo(()=>({alias}), [alias]);
+  observe(()=>read(wrapped.alias), [wrapped.alias]);
+  insert(()=>read(wrapped), [wrapped]);
+  layout(()=>alias(), [alias]);`);
+  const callback = panel(`
+  const send = () => read(id);
+  const run = useCallback(()=>send(), [send]);
+  observe(()=>run(), [run]);`);
+  const files = {
+    "chain.tsx": chain,
+    "callback.tsx": callback,
+    "unrelated.tsx": panel(`
+      const raw = items.map(i=>i.id);
+      const box = useMemo(()=>({raw}), [raw]);
+      const run = useCallback(()=>read(raw), [raw]);
+      read(box,run);
+      observe(()=>read(id), [id]);`),
+    "inputs.tsx": panel(`
+      const raw = items.map(i=>i.id);
+      const result = query(raw);
+      const size = raw.length;
+      const box = useMemo(()=>({result,size,items}), [result,size,items]);
+      observe(()=>read(box), [box]);`),
+    "custom.tsx":
+      panel(`
+      const raw = items.map(i=>i.id);
+      const box = useBox(raw);
+      observe(()=>read(box), [box]);`) + 'function useBox(raw:number[]){"use memo";return {raw}}',
+    "shadow.tsx": panel(`
+      const useMemo = query;
+      const raw = {id};
+      const box = useMemo(()=>raw, [raw]);
+      observe(()=>read(box), [box]);`),
+  };
+  for (const mode of both) {
+    const reports = only(oxlint(files, mode));
+    assert.equal(reports.length, 2);
+    for (const [file, name, dep] of [
+      ["chain.tsx", "useMemo", "raw"],
+      ["callback.tsx", "useCallback", "send"],
+    ]) {
+      const issue = reports.find((r) => r.file === file);
+      assert.match(issue.message, new RegExp("Effect が依存する " + name));
+      assert.match(issue.message, mode.manualMemoization === "forbid" ? /"use memo"/ : /メモ化/);
+      const line = files[file].split("\n")[issue.line - 1];
+      assert.equal(issue.column, line.indexOf("[" + dep + "]") + 2);
+    }
+  }
+});
+
+test("require visible dependency lists on reached memos, including through import aliases", () => {
+  const files = Object.fromEntries(
+    ["", ", deps", ", [...deps]", ", [,id]"].map((args, i) => [
+      i + ".tsx",
+      panel(`
+        const deps = [id];
+        const box = useBox(()=>({id})${args});
+        observe(()=>read(box), [box]);`) + '\nimport {useMemo as useBox} from "react";',
+    ]),
+  );
+  for (const mode of both) {
+    const reports = only(oxlint(files, mode));
+    assert.deepEqual(reports.map((r) => r.file).sort(), Object.keys(files));
+    assert.ok(reports.every((r) => /useMemo の依存を確認できません/.test(r.message)));
+  }
+});
+
+test("stabilize the input to a memo or callback without rewriting the Effect", () => {
+  const prices = `import { useEffect, useMemo, useState } from "react";
+declare function fetchPrices(ids:number[]):Promise<Record<number,number>>;
+export function Total({items}:{items:{id:number}[]}) {
+  const [prices, setPrices] = useState<Record<number,number>>({});
+  const ids = items.map(item => item.id);
+  const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
+  const query = useMemo(() => ({ ids, sort: "asc" }), [ids]);
+  useEffect(() => { fetchPrices(query.ids).then(setPrices); }, [query]);
+  return total;
+}`;
+  const callback = project(`
+  const options = {id};
+  const run = useCallback((n:number)=>connect([options,n]), [options,connect]);
+  useEffect(()=>run(id), [run,id]);
+  return null;`).replace("{useEffect}", "{useEffect,useCallback}");
+  const fn = project(`
+  const send = () => connect(id);
+  const box = useMemo(()=>({send}), [send]);
+  useEffect(()=>box.send(), [box]);
+  return null;`).replace("{useEffect}", "{useEffect,useMemo}");
+  for (const mode of both)
+    withProject(
+      {
+        "prices.tsx": prices,
+        "fn.tsx": fn,
+        "callback.tsx": callback,
+        "react.d.ts": reactTypes,
+      },
+      mode,
+      (root) => {
+        const read = () =>
+          ["prices", "callback", "fn"].map((name) =>
+            readFileSync(join(root, "src", name + ".tsx"), "utf8"),
+          );
+        assert.equal(only(runOxlint(root).diagnostics).length, 3);
+        runOxlint(root, {}, true);
+        const after = read();
+        if (mode.manualMemoization === "selective") {
+          assert.equal(
+            after[0],
+            prices.replace(
+              "items.map(item => item.id)",
+              "useMemo(() => (items.map(item => item.id)), [items])",
+            ),
+          );
+          assert.match(after[1], /options = useMemo\(.*\{id\}.*\[id\]/);
+          assert.match(after[2], /send = useCallback\(.*connect\(id\).*\[connect, id\]/);
+          assert.deepEqual(runOxlint(root).diagnostics, []);
+        } else assert.deepEqual(after, [prices, callback, fn]);
+        runOxlint(root, {}, true);
+        assert.deepEqual(read(), after);
+      },
+    );
+});
+
+test("distinguish Effect-only and shared strings in callback dependencies", () => {
+  const body = `
+    const key = JSON.stringify(items);
+    const run = useCallback(()=>read(key), [key]);
+    observe(()=>run(), [run]);`;
+  check(
+    {
+      "only.tsx": panel(body),
+      "shared.tsx": panel(body + "read(run);"),
+    },
+    ["only.tsx"],
+  );
 });
