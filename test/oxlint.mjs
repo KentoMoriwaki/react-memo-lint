@@ -46,7 +46,10 @@ export function oxlint(files, config = {}, rules = {}) {
 }
 
 export function runOxlint(root, rules = {}, fix = false) {
-  const override = reactMemoLint({ root, rules });
+  return runOverride(root, reactMemoLint({ root, rules }), fix);
+}
+
+export function runOverride(root, override, fix = false) {
   override.jsPlugins = [fileURLToPath(import.meta.resolve("react-memo-lint/oxlint"))];
   writeFileSync(
     join(root, ".oxlintrc.json"),

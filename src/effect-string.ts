@@ -20,10 +20,11 @@ export function effectString(
   fn: FunctionNode,
   effects: Set<Node>,
   typeOf: ReturnType<typeof expressionTypes>,
+  memo?: Node,
 ) {
   // Follow aliases and named callbacks, stopping at the render boundary.
   const checked = new Set<Node>();
-  function onlyEffects(decl: Node): boolean {
+  function onlyUsedHere(decl: Node): boolean {
     if (checked.has(decl)) return true;
     checked.add(decl);
     const [binding] = source.getDeclaredVariables(decl);
@@ -32,10 +33,10 @@ export function effectString(
       binding.references.every((ref) => {
         if (!ref.isReadOnly()) return true;
         const ancestors = source.getAncestors(ref.identifier) as Node[];
-        if (ancestors.some((p) => effects.has(p))) return true;
+        if (ancestors.some((p) => p === memo || effects.has(p))) return true;
         for (const p of ancestors.toReversed()) {
           if (p === fn) break;
-          if (p.type === "FunctionDeclaration") return onlyEffects(p);
+          if (p.type === "FunctionDeclaration") return onlyUsedHere(p);
           if (p.type !== "VariableDeclarator" || p.id.type !== "Identifier") continue;
           const init = unwrap(p.init);
           if (
@@ -44,7 +45,7 @@ export function effectString(
             (init?.type === "CallExpression" &&
               ["useCallback", "useMemo"].includes(reactAPI(source, init.callee) ?? ""))
           )
-            return onlyEffects(p);
+            return onlyUsedHere(p);
         }
         return false;
       })
@@ -79,7 +80,7 @@ export function effectString(
               return false;
             return p.operator === "+=" ? isString(p) : p.operator === "=" && built(p.right);
           }));
-      return !!assembled && onlyEffects(def.node);
+      return !!assembled && onlyUsedHere(def.node);
     }
     if (n.type === "TemplateLiteral") return n.expressions.length > 0;
     if (n.type === "BinaryExpression" && n.operator === "+")

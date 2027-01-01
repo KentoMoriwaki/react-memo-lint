@@ -4,20 +4,20 @@
 
 **警告も含めて 1 → 2 → 3 → 4 の順で直す。同じ段の報告はまとめて直してよい。ただし、第 3 段で宣言前の参照を先に直すよう案内された単位は、その参照を直して再検査する。修正後に再検査し、上の段の報告が増えたらその変更を戻す。**
 
-| 手順 | 報告                                                              | 最初にすること                                                 |
-| ---- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| 1.1  | [no-lint-suppression](#no-lint-suppression)                       | 検査を隠すコメントを外す                                       |
-| 1.2  | [no-manual-memoization](#no-manual-memoization)                   | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す |
-| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)                       | opt-out を外す                                                 |
-| 1.4  | [require-hook-contract](#require-hook-contract)                   | 実装を確認して契約を書く（既定は警告）                         |
-| 1.5  | [require-hook-destructuring](#require-hook-destructuring)         | hook の戻り値を宣言時に分割する                                |
-| 2.1  | [no-bailout](#no-bailout)                                         | Compiler が断念した原因を直す                                  |
-| 2.2  | [require-compilation](#require-compilation)                       | 選ばれなかった関数の役割・名前・宣言位置を確認する             |
-| 3    | [no-dropped-memoization](#no-dropped-memoization)                 | リンク先の判定表でメモ化が消えた原因を上から調べる             |
-| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)                 | hook が必要とする値に絞る                                      |
-| 4.2  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map の 1 件分を子コンポーネントに移す                          |
-| 4.3  | [no-effect-derived-dependencies](#no-effect-derived-dependencies) | Effect の中で計算し、元の値を依存配列に書く                    |
-| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                         | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する         |
+| 手順 | 報告                                                              | 最初にすること                                                    |
+| ---- | ----------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 1.1  | [no-lint-suppression](#no-lint-suppression)                       | 検査を隠すコメントを外す                                          |
+| 1.2  | [no-manual-memoization](#no-manual-memoization)                   | 値を保持する期間・依存・比較関数の意図を確認して手動メモを外す    |
+| 1.3  | [no-compiler-opt-out](#no-compiler-opt-out)                       | opt-out を外す                                                    |
+| 1.4  | [require-hook-contract](#require-hook-contract)                   | 実装を確認して契約を書く（既定は警告）                            |
+| 1.5  | [require-hook-destructuring](#require-hook-destructuring)         | hook の戻り値を宣言時に分割する                                   |
+| 2.1  | [no-bailout](#no-bailout)                                         | Compiler が断念した原因を直す                                     |
+| 2.2  | [require-compilation](#require-compilation)                       | 選ばれなかった関数の役割・名前・宣言位置を確認する                |
+| 3    | [no-dropped-memoization](#no-dropped-memoization)                 | リンク先の判定表でメモ化が消えた原因を上から調べる                |
+| 4.1  | [no-unstable-hook-input](#no-unstable-hook-input)                 | hook が必要とする値に絞る                                         |
+| 4.2  | [no-unstable-jsx-map-props](#no-unstable-jsx-map-props)           | map の 1 件分を子コンポーネントに移す                             |
+| 4.3  | [no-effect-derived-dependencies](#no-effect-derived-dependencies) | Effect・`useMemo`・`useCallback` の中で計算し、元の値を依存にする |
+| 5    | [no-wide-memo-scope](#no-wide-memo-scope)                         | 第 1〜4 段が 0 件になったら `--fix` でまとめて適用する            |
 
 ## 段ごとの進め方
 
@@ -40,7 +40,7 @@ React のルールや全ルールを無効にするコメントを削除する�
 
 既定の `selective` では `React.memo` だけがこのルールの対象。`forbid` では `useMemo`、`useCallback` も外して Compiler に任せる。[安全に外せる手動メモ](selective-memo.md#余分な手動メモを外す条件)には自動修正が付く。呼び出しごとに 1 件報告し、次のケースでは具体的な注意点を表示する。使わなくなった import や再エクスポートも同時に削除する。依存の過不足も報告されている場合は、外す前に[その意図を確認する](#memo-not-preserved)。
 
-Effect の依存に使う手動メモを外すときは、[Effect 内への移動か、共有する計算の切り出し](#no-effect-derived-dependencies)も一緒に行う。
+ほかの hook の依存に使う手動メモを外すときは、[使う側への移動か、共有する計算の切り出し](#no-effect-derived-dependencies)も一緒に行う。
 
 ### マウント中の状態を useMemo で保持している
 
@@ -377,9 +377,29 @@ return <Child items={data.items} />; // 許容
 
 > 第 1〜3 段が 0 件なら、[第 4 段](#段ごとの進め方)はまとめて直してよい。修正後に再検査し、第 1〜3 段の報告が増えたら戻す。
 
-両設定の Oxlint で既定のエラー。React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` を検査する。依存配列はその場で書き、各要素を展開せずに列挙する。依存配列を省略した Effect は対象外。
+両設定の Oxlint で既定のエラー。React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` と、[`useMemo`、`useCallback`](#手動メモの依存配列) を検査する。依存配列はその場で書き、各要素を展開せずに列挙する。依存配列を省略した Effect は対象外。
 
-**依存配列には Effect が読む props・state・関数などのリアクティブな値を書く。** 実行回数を絞るために依存を省かない。まず計算を Effect の中に移す。例えば、一覧の取得や接続を始めて停止関数を返す `start` には、次のように ID を渡す。
+**依存配列には Effect が読む props・state・関数などのリアクティブな値を書く。** 実行回数を絞るために依存を省かない。まず計算を Effect の中に移す。
+
+例えば [README の `CartTotal`](../README.md#cart-total) では、レンダー中に作った `ids` を取得と合計金額の計算に使っている。Compiler が `ids` と `total` を一緒にキャッシュすると、価格の更新で `ids` が作り直され、次の取得が始まる。現在のキャッシュ条件や setter の有無にかかわらず検査する。
+
+README の `CartTotal` 関数だけを次のように置き換える。合計は `items` から直接計算し、取得用の `ids` は Effect 内で作る。`fetchPrices` はモジュール直下の関数なので、依存は `[items]` だけになる。
+
+```tsx
+export function CartTotal({ items }: { items: { id: number }[] }) {
+  const [prices, setPrices] = useState<Prices>({});
+  const total = items.reduce((sum, item) => sum + (prices[item.id] ?? 0), 0);
+
+  useEffect(() => {
+    const ids = items.map((item) => item.id);
+    fetchPrices(ids).then(setPrices);
+  }, [items]);
+
+  return <p>合計 {total}円</p>;
+}
+```
+
+一方、一覧の取得や接続を始めて停止関数を返す `start` を props で受け取る場合は、`start` も依存に含める。
 
 ```tsx
 useEffect(() => {
@@ -388,25 +408,60 @@ useEffect(() => {
 }, [items, start]);
 ```
 
-レンダー中に作った `ids` を依存にすると、表示用の合計金額の計算を加えただけで、Compiler が価格も一緒に比較することがある。価格の取得で `ids` が作り直され、次の取得が始まり得る。現在のキャッシュ条件や setter の有無にかかわらず検査する。
-
 ### 依存に使う参照
 
-props、state、hook の戻り値、固定のプロパティ、これらの別名は使える。レンダー中に計算したオブジェクト・配列・関数はエラー。`find`、`at`、`Map.get`、変数を使った添字、参照を選ぶ条件式にも同じ規則を適用する。戻り値の型が分からない通常の関数も報告する。
+props、state、hook の戻り値、固定のプロパティ、これらの別名は使える。手動メモの戻り値は[その依存配列](#手動メモの依存配列)も確認する。レンダー中に計算したオブジェクト・配列・関数はエラー。`find`、`at`、`Map.get`、変数を使った添字、参照を選ぶ条件式にも同じ規則を適用する。戻り値の型が分からない通常の関数も報告する。
 
-**中に移すと余計に同期する場合や、参照を共有する場合は[計算結果をメモ化する](selective-memo.md#effect-の依存配列)。** 例えば選択行だけで同期したいとき、`find` を中に移して `[items, id]` にすると、ほかの行の更新でも同期が走る。`selective` では `useMemo`（関数は `useCallback`）、`forbid` では `"use memo"` 付き hook の戻り値を依存にする。
+**中に移すと余計に同期する場合や、参照を共有する場合は[計算結果をメモ化する](selective-memo.md#依存配列)。** 例えば選択行だけで同期したいとき、`find` を中に移して `[items, id]` にすると、ほかの行の更新でも同期が走る。`selective` では `useMemo`（関数は `useCallback`）、`forbid` では `"use memo"` 付き hook の戻り値を依存にする。
 
 外部ストアの購読はコンポーネント直下の hook に残す。保存先のオブジェクトだけを依存にメモ化すると、内部の変更を見落とすことがある。
 
-### Effect 専用の文字列
+### 手動メモの依存配列
 
-テンプレートへの埋め込み、文字列の `+`・`+=`・`concat`、`JSON.stringify`、`join`、`String`、`toString` などで組み立て、Effect だけで使う文字列はエラー。比較のためだけに依存配列に書く場合も含む。表示やイベント処理でも使う文字列、真偽値・数値の計算、`trim()` などの正規化は外に残せる。独自関数の内部や別ファイルの使い方までは追わない。
+**Effect がなくても、計算は中で行い、依存配列には元の値を書く。** 今は Compiler が参照を再利用していても、別の計算を足しただけで再計算の条件が広がり、手動メモの目的が失われることがある。
 
-送信用の URL などは Effect 内で組み立てる。比較専用の文字列は取り除き、元の値を依存にする。
+例えば `const ids = items.map((item) => item.id);` を外に置いて `[ids]` にするとエラーになる。検索用のデータを作るときだけ必要なら、次のように書く。手動メモは増えない。
+
+```tsx
+const query = useMemo(() => {
+  const ids = items.map((item) => item.id);
+  return { ids, sort: "asc" };
+}, [items]);
+```
+
+`useCallback` でも、呼び出すたびに作ってよい値なら `useCallback(() => send(items.map((item) => item.id)), [items, send])` と書ける。同じ参照を保ちたい場合は、渡す値をメモ化する。ほかの hook の呼び出しはコンポーネント直下に残す。
+
+次は合計の計算でも `ids` を使う例。エラーは `[ids]` の位置に出る。
+
+```tsx
+const ids = items.map((item) => item.id);
+const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
+const query = useMemo(() => ({ ids, sort: "asc" }), [ids]); // ids がエラー
+
+useEffect(() => {
+  fetchPrices(query.ids).then(setPrices);
+}, [query]);
+```
+
+合計の計算を加えると、価格の更新で `ids` が作り直され、`query` の参照も変わることがある。すると取得結果を保存するたびに次の取得が始まる。このルールは表示用の計算を追加する前から同じ箇所を報告する。
+
+**表示と同じ参照が必要なら、その計算もメモ化する。** 上の例なら `selective` では先頭を `const ids = useMemo(() => items.map((item) => item.id), [items]);` に変える。`[ids]` と `[query]` は残す。`forbid` では `items` を受け取って必要な値を返す `"use memo"` 付き hook に計算をまとめる。
+
+`const` の別名や固定のプロパティを経由しても検査する。複数の場所から同じメモを使っても、同じ依存箇所は一度だけ報告する。`useMemo` / `useCallback` も依存配列をその場で書き、各要素を列挙する。
+
+**custom hook の引数はこのルールでは検査しない。** `"use memo"` の有無にかかわらず、`useQuery(ids)` が `ids` に応じて新しい参照を返せば、同じ再取得が起こり得る。`useQuery(items)` として中で計算するか、渡す `ids` をメモ化する。入力が同じでも毎回新しい参照を返す場合は、戻り値の作り方も確認する。
+
+### 依存に使う文字列
+
+Effect でも手動メモでも、真偽値・数値・文字列は `Object.is` で値を比較する。同じ値を計算し直しても、それだけで依存は変わらない。
+
+テンプレートへの埋め込み、文字列の `+`・`+=`・`concat`、`JSON.stringify`、`join`、`String`、`toString` などで組み立て、Effect や個々の手動メモだけで使う文字列はエラー。依存配列から計算元が分かるようにする。比較のためだけに依存配列に書く場合も含む。表示やイベント処理でも使う文字列、真偽値・数値の計算、`trim()` などの正規化は外に残せる。独自関数の内部や別ファイルの使い方までは追わない。
+
+送信用の URL などは使う側の Effect・`useMemo`・`useCallback` の中で組み立てる。比較専用の文字列は取り除き、元の値を依存にする。
 
 ### 再取得や再接続が増えたら
 
-**ID の変更だけを知りたいなら、`items` を依存に残し、Effect 内で前回の ID 一覧と比較する。** 同じなら進行中の処理を保つ。上の例に早期リターンだけを足すと、比較の前にクリーンアップが走って処理が止まる。切り替え時は前の処理を停止し、アンマウント時の後始末は別の Effect に分ける。
+**ID の変更だけを知りたいなら、`items` を依存に残し、Effect 内で前回の ID 一覧と比較する。** 同じなら進行中の処理を保つ。`return start(ids)` の例に早期リターンだけを足すと、比較の前にクリーンアップが走って処理が止まる。切り替え時は前の処理を停止し、アンマウント時の後始末は別の Effect に分ける。
 
 <details>
 <summary>取得と接続の例</summary>
@@ -470,7 +525,8 @@ function startConnection(ids: number[]) {
 `npx oxlint --fix` の後で `npx oxlint` を実行する。ほかのルールと修正範囲が重なるときは、差分を確認してもう一度この組を実行する。
 
 - 単独の `const` で、コンポーネントの引数から作る単純なオブジェクトや配列、`() => send(id)` のような関数、型が分かる配列の `map(x => x.id)` などが候補。引数の値はレンダー間で直接書き換えず、プロパティの読み取りは純粋であることを前提とする。
-- 直後の Effect だけで使う場合は宣言を中に移し、ほかの依存とクリーンアップの戻り値を保つ。ほかでも使う場合は `selective` で `useMemo` または `useCallback` を試す。`forbid` では hook の切り出し範囲と名前を人が決める。
+- 直後の Effect または `selective` の `useMemo` だけで使う場合は宣言を中に移し、ほかの依存と戻り値を保つ。ほかでも使う場合は `selective` で `useMemo` または `useCallback` を試す。`forbid` では hook の切り出し範囲と名前を人が決める。
+- `useCallback` の中に移すと呼ぶたびに新しい参照ができるため、自動では移動しない。`selective` では元の宣言のメモ化を試す。[依存に使うメモは自動削除から保護する](selective-memo.md#依存配列)。お試しの `reactMemoLintTrial()` は警告のみで、自動修正しない。
 - 選択結果や文字列は元の値を依存にすると実行回数が増え得るため、自動で移動しない。再コンパイルして Compiler とメモ化の診断、コメント、型エラーを確認した候補だけを適用する。同期のタイミングや参照の共有が意図どおりかは差分とテストで確認する。
 
 <a id="memo-scope"></a>

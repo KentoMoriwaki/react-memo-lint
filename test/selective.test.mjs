@@ -857,3 +857,43 @@ export function useRows() { return useData() ?? []; }
   assert.equal(analysis(edit.source).dropped.length, 1);
   assert.equal(plan(file, edit.source, forbid), undefined);
 });
+
+test("keep an indirect Effect input even if removing its memo gives identical JS", () => {
+  const source =
+    lib +
+    `import React from "react";
+export function View({a}) {
+  const options = React.useMemo(() => ({a}), [a]);
+  const alias = options;
+  const run = React.useCallback(() => read(alias), [alias]);
+  React.useEffect(() => run(), [run]);
+  return <p>{options.a}</p>;
+}`;
+  const unwrapped = source.replace("React.useMemo(() => ({a}), [a])", "{a}");
+  assert.equal(compileSource(file, source).code, compileSource(file, unwrapped).code);
+  assert.equal(proposal(source), undefined);
+  assert.ok(proposal(source.replace("React.useEffect(() => run(), [run]);", "read(run);")));
+});
+
+test("fix keeps a shared input of a standalone memo even when the generated JS is identical", () => {
+  const source =
+    lib +
+    `import {useMemo} from "react";
+export function View({a,x}) {
+  const options={a};
+  const run=useMemo(()=>({options}),[options]);
+  const total=read(run,x);
+  return read(total,options);
+}`;
+  withProject({ [file]: source }, config, (root) => {
+    const read = () => readFileSync(join(root, "src", file), "utf8");
+    runOxlint(root, {}, true);
+    const fixed = read();
+    assert.match(fixed, /options=useMemo\(.*\[a\]/);
+    assert.equal(compileSource(file, source).code, compileSource(file, fixed).code);
+    assert.equal(proposal(fixed), undefined);
+    runOxlint(root, {}, true);
+    assert.equal(read(), fixed);
+    assert.deepEqual(runOxlint(root).diagnostics, []);
+  });
+});

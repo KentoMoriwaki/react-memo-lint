@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { oxlint, runOxlint, withProject } from "./oxlint.mjs";
+import { reactMemoLintTrial } from "react-memo-lint";
+import { oxlint, runOverride, runOxlint, withProject } from "./oxlint.mjs";
 
 const rule = "no-effect-derived-dependencies";
 const only = (reports) => reports.filter((d) => d.rule === rule);
 const both = [{ manualMemoization: "selective" }, { manualMemoization: "forbid" }];
 const reactTypes = `declare module "react" {
+  export function useCallback<T>(fn:T,deps:readonly unknown[]):T;
   export function useMemo<T>(factory:()=>T,deps:readonly unknown[]):T;
   export function useEffect(cb:()=>void|(()=>void),deps:readonly unknown[]):void;
   export function useState<T>(initial:T):[T,(next:T)=>void];
@@ -130,9 +132,13 @@ test("report strings assembled only for Effects, including comparison-only keys"
       const reports = only(runOxlint(root).diagnostics);
       assert.deepEqual(
         reports.map((r) => r.file).sort(),
-        [...Object.keys(files), "two.tsx"].sort(),
+        [...Object.keys(files), "callback.tsx", "two.tsx"].sort(),
       );
-      assert.ok(reports.every((r) => r.message.includes("Effect の中で組み立て")));
+      assert.ok(
+        reports.every((r) =>
+          /Effect の中で組み立て|useCallback の依存に使う文字列/.test(r.message),
+        ),
+      );
       runOxlint(root, {}, true);
       for (const [file, source] of Object.entries(files))
         assert.equal(readFileSync(join(root, "src", file), "utf8"), source);
@@ -336,4 +342,220 @@ export function View({items,id}:{items:Item[],id:number}){
       assert.equal(readFileSync(join(root, "src/view.tsx"), "utf8"), source);
     });
   }
+});
+
+test("check every memo and callback, once per dependency site even across multiple Effects", () => {
+  const chain = panel(`
+  const {useMemo: useBox} = React;
+  const raw = items.map(i=>i.id);
+  const box = useBox(()=>({raw}), [raw] as const);
+  const {raw: ids} = box;
+  const action = React.useCallback(()=>read(ids), [ids]);
+  const alias = action!;
+  const wrapped = useMemo(()=>({alias}), [alias]);
+  observe(()=>read(wrapped.alias), [wrapped.alias]);
+  insert(()=>read(wrapped), [wrapped]);
+  layout(()=>alias(), [alias]);`);
+  const callback = panel(`
+  const send = () => read(id);
+  const run = useCallback(()=>send(), [send]);
+  observe(()=>run(), [run]);`);
+  const files = {
+    "chain.tsx": chain,
+    "callback.tsx": callback,
+    "unrelated.tsx": panel(`
+      const raw = items.map(i=>i.id);
+      const box = useMemo(()=>({raw}), [raw]);
+      const run = useCallback(()=>read(raw), [raw]);
+      read(box,run);
+      observe(()=>read(id), [id]);`),
+    "inputs.tsx": panel(`
+      const raw = items.map(i=>i.id);
+      const result = query(raw);
+      const size = raw.length;
+      const box = useMemo(()=>({result,size,items}), [result,size,items]);
+      observe(()=>read(box), [box]);`),
+    "custom.tsx":
+      panel(`
+      const raw = items.map(i=>i.id);
+      const box = useBox(raw);
+      observe(()=>read(box), [box]);`) + 'function useBox(raw:number[]){"use memo";return {raw}}',
+    "shadow.tsx": panel(`
+      const useMemo = query;
+      const raw = {id};
+      const box = useMemo(()=>raw, [raw]);
+      observe(()=>read(box), [box]);`),
+  };
+  for (const mode of both) {
+    const reports = only(oxlint(files, mode));
+    assert.equal(reports.length, 4);
+    const unrelated = reports.filter((r) => r.file === "unrelated.tsx");
+    assert.equal(unrelated.length, 2);
+    assert.ok(unrelated.some((r) => r.message.startsWith("useMemo の依存配列")));
+    assert.ok(unrelated.some((r) => r.message.startsWith("useCallback の依存配列")));
+    for (const [file, name, dep] of [
+      ["chain.tsx", "useMemo", "raw"],
+      ["callback.tsx", "useCallback", "send"],
+    ]) {
+      const issue = reports.find((r) => r.file === file);
+      assert.match(issue.message, new RegExp(name + " の中で計算.*計算元"));
+      assert.match(issue.message, mode.manualMemoization === "forbid" ? /"use memo"/ : /メモ化/);
+      const line = files[file].split("\n")[issue.line - 1];
+      assert.equal(issue.column, line.indexOf("[" + dep + "]") + 2);
+    }
+  }
+});
+
+test("require visible dependency lists on standalone memos, including through import aliases", () => {
+  const files = Object.fromEntries(
+    ["", ", deps", ", [...deps]", ", [,id]"].map((args, i) => [
+      i + ".tsx",
+      panel(`
+        const deps = [id];
+        const box = useBox(()=>({id})${args});
+        read(box);`) + '\nimport {useMemo as useBox} from "react";',
+    ]),
+  );
+  for (const mode of both) {
+    const reports = only(oxlint(files, mode));
+    assert.deepEqual(reports.map((r) => r.file).sort(), Object.keys(files));
+    assert.ok(reports.every((r) => /useMemo の依存を確認できません/.test(r.message)));
+  }
+});
+
+test("stabilize the input to a memo or callback without rewriting the Effect", () => {
+  const prices = `import { useEffect, useMemo, useState } from "react";
+declare function fetchPrices(ids:number[]):Promise<Record<number,number>>;
+export function Total({items}:{items:{id:number}[]}) {
+  const [prices, setPrices] = useState<Record<number,number>>({});
+  const ids = items.map(item => item.id);
+  const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
+  const query = useMemo(() => ({ ids, sort: "asc" }), [ids]);
+  useEffect(() => { fetchPrices(query.ids).then(setPrices); }, [query]);
+  return total;
+}`;
+  const callback = project(`
+  const options = {id};
+  const run = useCallback((n:number)=>connect([options,n]), [options,connect]);
+  useEffect(()=>run(id), [run,id]);
+  return null;`).replace("{useEffect}", "{useEffect,useCallback}");
+  const fn = project(`
+  const send = () => connect(id);
+  const box = useMemo(()=>({send}), [send]);
+  useEffect(()=>box.send(), [box]);
+  return null;`).replace("{useEffect}", "{useEffect,useMemo}");
+  for (const mode of both)
+    withProject(
+      {
+        "prices.tsx": prices,
+        "fn.tsx": fn,
+        "callback.tsx": callback,
+        "react.d.ts": reactTypes,
+      },
+      mode,
+      (root) => {
+        const read = () =>
+          ["prices", "callback", "fn"].map((name) =>
+            readFileSync(join(root, "src", name + ".tsx"), "utf8"),
+          );
+        assert.equal(only(runOxlint(root).diagnostics).length, 3);
+        runOxlint(root, {}, true);
+        const after = read();
+        if (mode.manualMemoization === "selective") {
+          assert.equal(
+            after[0],
+            prices.replace(
+              "items.map(item => item.id)",
+              "useMemo(() => (items.map(item => item.id)), [items])",
+            ),
+          );
+          assert.match(after[1], /options = useMemo\(.*\{id\}.*\[id\]/);
+          assert.match(after[2], /box = useMemo\(.*const send = .*connect\(id\).*\[connect, id\]/);
+          assert.deepEqual(runOxlint(root).diagnostics, []);
+        } else assert.deepEqual(after, [prices, callback, fn]);
+        runOxlint(root, {}, true);
+        assert.deepEqual(read(), after);
+      },
+    );
+});
+
+test("distinguish callback-only and shared strings in callback dependencies", () => {
+  const body = `
+    const key = JSON.stringify(items);
+    const run = useCallback(()=>read(key), [key]);
+    observe(()=>run(), [run]);`;
+  check(
+    {
+      "only.tsx": panel(body),
+      "shared.tsx": panel(body + "read(key);"),
+    },
+    ["only.tsx"],
+  );
+});
+
+test("trial checks standalone memo and callback inputs without fixes or repair steps", () => {
+  const source = `import { useCallback, useMemo } from "react";
+export function View({ id, send }: { id: number; send: (value: unknown) => void }) {
+  const options = { id };
+  const box = useMemo(() => ({ options }), [options]);
+  const ids = [id];
+  const run = useCallback(() => send([box, ids]), [box, ids, send]);
+  return <button onClick={run} />;
+}`;
+  for (const configured of [false, true]) {
+    withProject({ "view.tsx": source, "react.d.ts": reactTypes }, {}, (root) => {
+      if (!configured) {
+        unlinkSync(join(root, "react-memo.config.json"));
+        unlinkSync(join(root, "tsconfig.json"));
+      }
+      const read = () => readFileSync(join(root, "src/view.tsx"), "utf8");
+      const trial = (fix) =>
+        runOverride(root, reactMemoLintTrial(), fix).diagnostics.sort((a, b) => a.line - b.line);
+      const reports = trial(false);
+      assert.deepEqual(
+        reports.map((d) => [d.rule, d.severity, d.line]),
+        [
+          [rule, "warning", 4],
+          [rule, "warning", 6],
+        ],
+      );
+      assert.match(reports[0].message, /^useMemo の依存配列/);
+      assert.match(reports[1].message, /^useCallback の依存配列/);
+      for (const report of reports) assert.doesNotMatch(report.message, /--fix|自動修正|手順|{{/);
+      assert.deepEqual(trial(true), reports);
+      assert.equal(read(), source);
+      if (configured) {
+        runOxlint(root, {}, true);
+        assert.match(read(), /box = useMemo.*const options/);
+        assert.match(read(), /ids = useMemo/);
+        assert.deepEqual(runOxlint(root).diagnostics, []);
+      }
+    });
+  }
+});
+
+test("allow primitive memo inputs, normalization and shared strings; report dedicated keys", () => {
+  check(
+    {
+      "values.tsx": panel(`
+      const n = items.map(i=>i.id).length;
+      const ok = n > 1;
+      const normalized = rest.name.trim();
+      const title = items.join();
+      const box = useMemo(()=>({n,ok,normalized,title}), [n,ok,normalized,title]);
+      const send = useCallback(()=>read(n,ok,normalized,title), [n,ok,normalized,title]);
+      read(box,send,title);`),
+      "key.tsx": panel(`
+      const key=items.join();
+      const box=useMemo(()=>({key}),[key]);
+      read(box);`),
+      "compare.tsx": panel(`
+      const send=useCallback(()=>read(items), [JSON.stringify(items)]);
+      read(send);`),
+      "inline.tsx": panel(`
+      const list=useMemo(()=>items, [{id}, [id], ()=>id]);
+      read(list);`),
+    },
+    ["key.tsx", "compare.tsx", "inline.tsx", "inline.tsx", "inline.tsx"],
+  );
 });

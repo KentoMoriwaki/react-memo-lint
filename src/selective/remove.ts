@@ -7,19 +7,20 @@ import { api, reactImport, type Edit } from "./edits.js";
 
 type Call = NodePath<t.CallExpression>;
 
-// Effect aliases must keep the same protections as the original import.
+// Hook aliases must keep the same protections as the original import.
 // Only follow const bindings, never evaluate an arbitrary callee.
-function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
+function reactName(path: NodePath, seen = new Set<t.Node>()): string | undefined {
   if (seen.has(path.node)) return;
   seen.add(path.node);
   if (
     path.isTSAsExpression() ||
+    path.isTSInstantiationExpression() ||
     path.isTSTypeAssertion() ||
     path.isTSSatisfiesExpression() ||
     path.isTSNonNullExpression()
   )
-    return effectName(path.get("expression") as NodePath, seen);
-  if (path.isMemberExpression() && effectName(path.get("object") as NodePath, seen) === "*") {
+    return reactName(path.get("expression") as NodePath, seen);
+  if (path.isMemberExpression() && reactName(path.get("object") as NodePath, seen) === "*") {
     const p = path.node.property;
     if (!path.node.computed && t.isIdentifier(p)) return p.name;
     if (t.isStringLiteral(p)) return p.value;
@@ -31,7 +32,7 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
   if (!decl.isVariableDeclarator() || binding.kind !== "const") return reactImport(decl);
   const init = decl.get("init");
   if (!init.node) return;
-  const name = effectName(init as NodePath, seen);
+  const name = reactName(init as NodePath, seen);
   if (t.isIdentifier(decl.node.id)) return name;
   if (name === "*" && t.isObjectPattern(decl.node.id)) {
     for (const prop of decl.node.id.properties) {
@@ -44,15 +45,27 @@ function effectName(path: NodePath, seen = new Set<t.Node>()): string | undefine
 }
 
 // A memo can be the stable hook result required by no-effect-derived-dependencies.
-// Keep it through const aliases and projections too. A generated JS comparison
-// alone cannot detect this source-level constraint.
-function effectInputs(ast: t.File) {
+// Protect inputs while the consuming hook exists, including aliases and
+// projections. The planner recomputes this set after each accepted removal.
+function dependencyInputs(ast: t.File) {
   const protectedBindings = new Set<Binding>();
+  function protectDeps(call: Call) {
+    let deps: NodePath | undefined = call.get("arguments")[1];
+    while (
+      deps?.isTSAsExpression() ||
+      deps?.isTSTypeAssertion() ||
+      deps?.isTSSatisfiesExpression() ||
+      deps?.isTSNonNullExpression()
+    )
+      deps = deps.get("expression") as NodePath;
+    if (deps?.isArrayExpression()) for (const element of deps.get("elements")) protect(element);
+  }
   function protect(path: NodePath<t.Node | null | undefined>) {
     if (path.isMemberExpression() || path.isOptionalMemberExpression())
       return protect(path.get("object") as NodePath);
     if (
       path.isTSAsExpression() ||
+      path.isTSInstantiationExpression() ||
       path.isTSTypeAssertion() ||
       path.isTSNonNullExpression() ||
       path.isTSSatisfiesExpression()
@@ -67,17 +80,9 @@ function effectInputs(ast: t.File) {
   traverse(ast, {
     CallExpression(p) {
       if (p.node.arguments.length < 2) return;
-      const name = effectName(p.get("callee") as NodePath) ?? "";
-      if (!/^use(Effect|LayoutEffect|InsertionEffect)$/.test(name)) return;
-      let deps: NodePath | undefined = p.get("arguments")[1];
-      while (
-        deps?.isTSAsExpression() ||
-        deps?.isTSTypeAssertion() ||
-        deps?.isTSSatisfiesExpression() ||
-        deps?.isTSNonNullExpression()
-      )
-        deps = deps.get("expression") as NodePath;
-      if (deps?.isArrayExpression()) for (const element of deps.get("elements")) protect(element);
+      const name = reactName(p.get("callee") as NodePath) ?? "";
+      if (!/^use(Effect|LayoutEffect|InsertionEffect|Memo|Callback)$/.test(name)) return;
+      protectDeps(p);
     },
   });
   return protectedBindings;
@@ -160,7 +165,7 @@ function unwrap(source: string, call: Call, hook: string, keep: Set<Binding>) {
 }
 
 export function removals(ast: t.File, source: string, compiled: Set<number>) {
-  const keep = effectInputs(ast);
+  const keep = dependencyInputs(ast);
   const proposals: { edits: Edit[]; label: string; loc: Position; typed: boolean }[] = [];
   traverse(ast, {
     CallExpression(call) {

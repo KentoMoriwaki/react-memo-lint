@@ -47,7 +47,7 @@ npx oxlint
 | ------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
 | `no-dropped-memoization`                                                        | エラー。検証できた案を自動修正          | エラー。専用の hook が必要なら報告を残す         |
 | [`no-wide-memo-scope`](memo-scope.md)                                           | 既定無効                                | 同左                                             |
-| [`no-effect-derived-dependencies`](memo-lint.md#no-effect-derived-dependencies) | Effect 内で計算。共有時は手動メモも可   | Effect 内で計算。共有時は custom hook            |
+| [`no-effect-derived-dependencies`](memo-lint.md#no-effect-derived-dependencies) | 使う側で計算。共有時は手動メモも可      | Effect 内で計算。共有時は custom hook            |
 | `exhaustive-deps`                                                               | Effect などの依存を検査。手動メモは除外 | 同左                                             |
 | `no-manual-memoization`                                                         | `React.memo` を禁止                     | `React.memo` と `useMemo` / `useCallback` を禁止 |
 | 生成 JS が変わらず安全に外せる手動メモ                                          | `no-redundant-memoization` で削除       | 禁止の報告で削除。重複報告しない                 |
@@ -55,9 +55,11 @@ npx oxlint
 
 どちらも `no-bailout`、`require-compilation`、opt-out と抑制の禁止を維持する。手動メモや依存のルールを個別に上書きしている場合は、プリセットと競合しないか確認する。別プラグインで通常の `exhaustive-deps` を重ねると、Compiler が保持するオブジェクトにも手動メモを求めることがある。
 
-### Effect の依存配列
+### 依存配列
 
-まず [Effect 内で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。中に移すと余計に同期する場合や参照を共有する場合は、計算結果をメモ化する。
+Effect・`useMemo`・`useCallback` では、まず [中で計算し、元の値を依存にする](memo-lint.md#no-effect-derived-dependencies)。中に移すと余計に同期する場合や、ほかでも同じ参照が必要な場合は、計算結果をメモ化する。
+
+[手動メモの依存配列](memo-lint.md#手動メモの依存配列)は、Effect がなくても検査する。Compiler が今は再利用している参照でも、後から別の計算が加わると比較条件が変わり得る。`--fix` は不要なメモを外し、残る依存配列で使うメモを保護する。
 
 例えば、ほかの行だけが変わったときに同期しないよう、選択した行を依存にする。`selective` では次のように書く。
 
@@ -86,7 +88,7 @@ useEffect(() => {
 
 `useEffect`、`useLayoutEffect`、`useInsertionEffect`、`useImperativeHandle` は依存を検査する。独自の Effect 用 hook は Oxlint の `react-memo/exhaustive-deps` の `additionalHooks` で登録する。
 
-v0.7.0 と同じ入力・同じプリセットで報告が 0 件だった場合、`selective` に新しい検査はない。`forbid` から更新すると、別名で import した Effect や `useInsertionEffect` の依存漏れが初めて報告されることがある。例えば次の `id` の漏れは `--fix` で変更しない。`id` ごとに再同期するなら `[id]` にし、初回だけの処理なら同期対象とイベント処理を分ける。
+[旧版から更新](migration.md)すると、別名で import した Effect や `useInsertionEffect` の依存漏れが初めて報告されることがある。例えば次の `id` の漏れは `--fix` で変更しない。`id` ごとに再同期するなら `[id]` にし、初回だけの処理なら同期対象とイベント処理を分ける。
 
 ```tsx
 import { useEffect as observe } from "react";
@@ -157,7 +159,7 @@ return <div>{result}</div>;
 
 両設定で同じ削除を試す。外せなかった場合、`selective` なら依存と使い方が正しい手動メモを残せる。`forbid` では禁止の報告が残るので、[保持する期間と依存の意図](memo-lint.md#no-manual-memoization)を確認して外す。外して消失が出た場合は、また `--fix` から始める。
 
-同じファイル・同じ Compiler でラッパーを一つ外し、ソースマップを除く生成 JS が全文一致することを求める。依存配列が同じでも、別の計算とキャッシュが統合される場合は残す。Effect の依存配列に使う手動メモは、生成 JS が同じでも自動で外さない。別名やプロパティ経由の使用も調べる。
+同じファイル・同じ Compiler でラッパーを一つ外し、ソースマップを除く生成 JS が全文一致することを求める。依存配列が同じでも、別の計算とキャッシュが統合される場合は残す。Effect・`useMemo`・`useCallback` の依存配列に使う手動メモは、生成 JS が同じでも自動で外さない。別名やプロパティを経由した使用も調べる。使う側のメモを外せたら、残った依存配列を調べ直す。これで同じメモを外しては足す修正を防ぐ。
 
 対象は React からの import を追える呼び出しで、変数の初期値や直接の戻り値など。単純な型引数は変数の型に移し、ファイルの型エラーが増える場合は削除を見送る。型検査で推論の変化が見つかったら変数に型を明示する。コールバックが別の変数、依存が配列リテラル以外、コメントが消えるなど、変換を確認できない場合は見送る。
 
