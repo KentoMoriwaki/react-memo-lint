@@ -1,43 +1,104 @@
 # react-memo-lint
 
-Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
+React Compiler が hook をまたぐ計算のメモ化をやめた箇所と、Effect が余計に実行される原因になり得る依存を見つける Oxlint プラグインです。React・Oxc チームとは独立した非公式のツールです。
 
-**React のコードを書く前に**、インストールした版の[短いガイド](docs/writing-react.md)（`node_modules/react-memo-lint/docs/writing-react.md`）を読む。
+## ビルドを変えずに lint だけ試す
 
-React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。どちらの設定でも普段は計算や関数をそのまま書く。既にメモ化されている箇所は、再計算の条件が広いだけなら報告しない。
+**Babel、Oxc、SWC の設定はそのまま**で、2 つのルールを警告として追加できます。どちらも自動修正しません。Vite プラグインや `react-memo.config.json` の追加は不要です。
 
-| `manualMemoization` | `useMemo` / `useCallback` | 消失した計算に専用のキャッシュが必要なとき                                       |
-| ------------------- | ------------------------- | -------------------------------------------------------------------------------- |
-| `selective`（既定） | 必要な場合に許可          | `--fix` が値を `useMemo`、関数を `useCallback` で包む                            |
-| `forbid`            | 禁止                      | lint が入力と比較条件を報告。書き手が `"use memo"` 付きの custom hook を設計する |
+対象は React 19 の TypeScript プロジェクトです。Node.js 22.18 以上、TypeScript 7.1 以上 8 未満、macOS（arm64）または Linux（x64、glibc）が必要です。Vite がインストール済みの場合は 8 以上が必要です。
 
-> **どちらも手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと再計算の条件が広いまま報告が消えることがある。[同じ例を両設定で直した結果](docs/selective-memo.md#消失の修正候補をどう比べるか)
+### 1. インストール
+
+[Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) から `reactMemoLintTrial` を含む版の `react-memo-lint-*.tgz` を 1 個、プロジェクトのルートに保存します。npm レジストリには公開していません。
+
+> v0.9.1 以前にはこのプリセットがありません。リリース前に試す場合は、この README と同じ版の react-memo-lint のソースを取得し、そのルートで `npm ci`、`npm pack` を実行します。生成された `.tgz` を試すプロジェクトのルートにコピーしてください。
+
+```sh
+npm install -D oxlint@1.99.0 typescript@7.1.2 ./react-memo-lint-*.tgz
+```
+
+### 2. プロジェクトのルートに `oxlint.config.mts` を置く
+
+```ts
+import { defineConfig } from "oxlint";
+import { reactMemoLintTrial } from "react-memo-lint";
+
+export default defineConfig({
+  overrides: [reactMemoLintTrial()],
+});
+```
+
+既存の設定があれば、import と `overrides` の要素を追加します。既定では `src` 以下の `.ts`、`.tsx`、`.mts`、`.cts` が対象で、宣言ファイルは除きます。対象が別の場所なら `reactMemoLintTrial({ directories: ["app", "components"] })` のように指定します。
+
+### 3. 自分のコードを検査する
+
+`src` の部分は検査したいディレクトリやファイルに合わせてください。
+
+```sh
+npx oxlint src
+```
+
+- **`react-memo/no-effect-derived-dependencies`** は、レンダー中に作った配列などを Effect の依存に使うと警告します。ソースと TypeScript の型情報で判定し、ビルドの Compiler には依存しません。専用設定がない場合は既定の型設定で解析します。実際に再取得が起きるかは、依存の変化と Effect の処理を確認してください。
+- **`react-memo/no-dropped-memoization`** は、同梱の Compiler が hook を含む単位のメモ化を断念すると警告します。キャッシュが残っていて、再計算の条件が広いだけなら警告しません。
+
+<a id="cart-total"></a>
+
+<details>
+<summary>動作確認用の例 — 価格の取得が止まらなくなる場合</summary>
+
+次のコードを `src/CartTotal.tsx` に保存して `npx oxlint src/CartTotal.tsx` を実行します。`./api` がなくても試せるように、末尾に各商品の価格を 100 円として返す `fetchPrices` を置いています。再取得が続く例なので、画面には組み込まず lint だけ実行してください。
+
+```tsx
+import { useEffect, useState } from "react";
+
+type Prices = Record<number, number>;
+
+export function CartTotal({ items }: { items: { id: number }[] }) {
+  const [prices, setPrices] = useState<Prices>({});
+  const ids = items.map((item) => item.id);
+  const total = ids.reduce((sum, id) => sum + (prices[id] ?? 0), 0);
+
+  useEffect(() => {
+    fetchPrices(ids).then(setPrices);
+  }, [ids]);
+
+  return <p>合計 {total}円</p>;
+}
+
+async function fetchPrices(ids: number[]): Promise<Prices> {
+  return Object.fromEntries(ids.map((id) => [id, 100]));
+}
+```
+
+依存配列の `ids` に `no-effect-derived-dependencies` が出ます。同梱の Compiler は `ids` と `total` を一緒にキャッシュします。`fetchPrices` が毎回新しいオブジェクトを返すため、`prices` の更新で `ids` も作り直され、再取得が続きます。[取得用の ID を Effect 内で作り、依存を `[items]` にする](docs/memo-lint.md#no-effect-derived-dependencies)と、価格の更新だけでは再取得しません。
+
+元の例で `const ids = …` を `useState` の前に移して再検査すると、メモ化が消え、`no-dropped-memoization` も出ます。
+
+</details>
+
+### ビルドとどこまで一致するか
+
+試用時は実際のビルドを検査しません。**警告がなくても、ビルドでメモ化される保証はありません。** コンパイル対象からの漏れや関数全体のコンパイル断念も、この 2 ルールでは検査しません。
+
+公開アプリ 5 件のコードを React 19 向けに変換し、3 版すべてで追えた 308 箇所の呼び出しを比較しました。同梱版（Oxc 0.164.0 ベース）でキャッシュされた 210 箇所と、消失の報告対象に含まれた 76 箇所の結果です。
+
+| ビルド側                            | 同梱版だけにキャッシュあり | 消失を報告したがビルド側にキャッシュあり |
+| ----------------------------------- | -------------------------: | ---------------------------------------: |
+| `oxc-transform-react@0.164.0`       |                    0 / 210 |                                   0 / 76 |
+| `babel-plugin-react-compiler@1.0.0` |                    4 / 210 |                                   3 / 76 |
+| `@swc/core@1.16.32`                 |                    0 / 210 |                                   3 / 76 |
+
+残る 22 箇所は同梱版でもキャッシュがなく、消失の報告対象外でした。比較はキャッシュの有無に限り、再計算の条件やアプリの動作は含みません。版、設定、変換前の入力が変わると結果も変わり得ます。
+
+## lint とビルドで同じ Compiler を使う
+
+実際に変換するコードでメモ化の消失やコンパイルの失敗を検査し、問題があればビルドを止めたい場合はこちらを使います。上のインストール後、Oxlint の `reactMemoLintTrial()` を `reactMemoLint()` に置き換え、Vite での React Compiler の変換を同梱プラグインに一本化します。
 
 - **Oxlint プラグイン**は、メモ化を断念した原因や再計算の候補をエディタと CI で報告する。React Hooks と Compiler の公式ルール、手動メモの検査、opt-out・抑制コメントの禁止、型を使う `no-unstable-jsx-map-props` も含む。
 - **Vite プラグイン**は、実際に変換するコードを検査する。Compiler が報告した失敗や opt-out、`no-dropped-memoization`、React ルールや lint 全体の抑制コメントがあれば変換を止める。ビルド時にはコンパイル対象の漏れも検査する。
 
-Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。対応環境は macOS（arm64）と Linux（x64、glibc）、React 19、TypeScript 7.1 以上 8 未満。
-
-## ファイル単体の解析 API
-
-v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。消失時は両設定に共通の修正手順を案内する。
-
-```ts
-import { analyzeSource } from "react-memo-lint/analysis";
-
-const result = analyzeSource(filename, source);
-if (result.status === "ok") {
-  for (const fn of result.functions) {
-    if (fn.status === "compiled") console.log(fn.start, fn.dropped, fn.computations);
-  }
-}
-```
-
-`functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
-
-## 導入
-
-[Releases](https://github.com/KentoMoriwaki/react-memo-lint/releases) の tarball の URL を devDependencies に書く。npm には公開していない。
+Compiler は [react/compiler](https://github.com/react/compiler) に中間表現の出力 `reportMemoIr` を足した[この fork](https://github.com/KentoMoriwaki/react-compiler/tree/memo-ir) を同梱する。
 
 リポジトリのルートに `react-memo.config.json` を置く。
 
@@ -87,7 +148,7 @@ export default defineConfig({ plugins: [reactCompiler(), react()] });
 
 Compiler は型も取り除く。Storybook の props 表のように型を読むプラグインがあれば、その後ろに `reactCompiler()` を置く。
 
-## CI と検査範囲
+### CI と検査範囲
 
 ```sh
 npx oxlint
@@ -102,7 +163,16 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 テストや Storybook 専用のファイルは、それぞれの Vite 設定でも `reactCompiler()` を有効にし、対象ディレクトリに含める。Storybook のビルドでも対象漏れを検査できる。どの環境でも読み込まれないファイルは Vite の検査対象外。
 
-## ルールの設定と移行
+### 同梱版でのルールと修正
+
+**React のコードを書く前に**、インストールした版の[短いガイド](docs/writing-react.md)（`node_modules/react-memo-lint/docs/writing-react.md`）を読む。
+
+| `manualMemoization` | `useMemo` / `useCallback` | 消失した計算に専用のキャッシュが必要なとき                                       |
+| ------------------- | ------------------------- | -------------------------------------------------------------------------------- |
+| `selective`（既定） | 必要な場合に許可          | `--fix` が値を `useMemo`、関数を `useCallback` で包む                            |
+| `forbid`            | 禁止                      | lint が入力と比較条件を報告。書き手が `"use memo"` 付きの custom hook を設計する |
+
+> **どちらも手で直す前に `npx oxlint --fix` を実行する。** 続けて `npx oxlint` で再検査し、残った報告だけを手で直す。先に宣言を移すと再計算の条件が広いまま報告が消えることがある。[同じ例を両設定で直した結果](docs/selective-memo.md#消失の修正候補をどう比べるか)
 
 両設定とも、宣言の移動や既存の hook 呼び出しと計算の分離を再コンパイルで検証し、同じ狭さで直せる場合に自動修正する。**`forbid` の `--fix` は custom hook を作らない。** 移動だけでは条件が広がる場合は消失の報告を残す。書き手（AI を含む）が意味のまとまりとテストのしやすさを考え、切り出す範囲と名前を決める。[検証方法と手で直す場合の手順](docs/selective-memo.md)を参照。
 
@@ -116,82 +186,26 @@ Oxlint と Vite は設定したディレクトリ内の `.ts`、`.tsx`、`.mts`�
 
 `react-memo/no-unstable-hook-input` は、同じコンポーネント内で毎回変わる参照を hook に渡す箇所を報告する。例えば `items` が対象なら `useTrack(items)` や `useEffect(fn, [items])` はエラーになる。`<Child items={items} />` は許容する。自作 hook からその参照を返す場合は、呼び出し元と同じコンポーネントで使われるため報告する。[分割代入の規約との使い分け](docs/memo-lint.md#no-unstable-hook-input)も参照。
 
-### v0.8.0 から v0.9.0 への更新
+## ファイル単体の解析 API
 
-設定変更は不要。両プリセットで [`no-effect-derived-dependencies`](docs/memo-lint.md#no-effect-derived-dependencies) の検査を緩めた。
+v0.5.0 から使える `react-memo-lint/analysis` は、プロジェクト設定を読み込まずに、指定した原文を同梱の Compiler で変換する。消失時は両設定に共通の修正手順を案内する。
 
-- **新たに許可** — `selectedId === id` などの真偽値、数値の計算、`query.trim()`、表示にも使う文字列はそのまま依存にできる。
-- **引き続きエラー** — レンダー中に計算したオブジェクト・配列・関数（`find` で選んだオブジェクトも含む）や、Effect 専用に組み立てた文字列は直接依存にできない。
+```ts
+import { analyzeSource } from "react-memo-lint/analysis";
 
-`devDependencies` の URL を [react-memo-lint-0.9.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.9.0/react-memo-lint-0.9.0.tgz) に変更し、依存関係をインストールしてロックファイルを更新する。`npx oxlint --fix` の差分を確認して `npx oxlint` で再検査し、残った報告は[手順 4.3](docs/memo-lint.md#no-effect-derived-dependencies)に沿って直す。
-
-### v0.7.0 から v0.8.0 への更新
-
-設定変更は不要。既定は引き続き `selective`。同じ入力とプリセットで旧版の報告が 0 件なら、`selective` に新しい検査はない。`forbid` では別名で import した Effect や `useInsertionEffect` の依存漏れが新たに報告される場合がある。
-
-1. 更新前に `npx oxlint` の結果を控える。`devDependencies` の URL を [react-memo-lint-0.8.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.8.0/react-memo-lint-0.8.0.tgz) に変更し、依存関係をインストールしてロックファイルを更新する。
-2. `npx oxlint` で警告も含めて差分を確認する。`forbid` でも [`no-wide-memo-scope`](docs/memo-scope.md) は既定無効になった。引き続き検査する場合は明示的に有効にする。[両設定の検査内容](docs/selective-memo.md#設定と移行)と[公開アプリでの比較](docs/repair-comparison.md)も参照。
-3. メモ化の消失があれば、**両設定とも手で直す前に `npx oxlint --fix` を実行する。** 差分を確認し、エラーが残っても続けて `npx oxlint` で再検査する。[残った報告だけを手で直し](docs/selective-memo.md#直す順番)、型検査、テスト、ビルドを実行する。
-
-### v0.6.1 以前からの設定変更
-
-v0.7.0 以降は `manualMemoization` を省略すると `selective` になる。手動メモの禁止を続ける場合は、既存の `react-memo.config.json` に `"manualMemoization": "forbid"` を追加する。
-
-```json
-{
-  "directories": ["src"],
-  "manualMemoization": "forbid"
+const result = analyzeSource(filename, source);
+if (result.status === "ok") {
+  for (const fn of result.functions) {
+    if (fn.status === "compiled") console.log(fn.start, fn.dropped, fn.computations);
+  }
 }
 ```
 
-### v0.6.0 から v0.6.1 への更新
+`functions` は Compiler が結果を返した関数のみ。開始位置は UTF-16 のオフセットで、行番号は 1 始まり、列は 0 始まり。成功時の `dropped` は `no-dropped-memoization` の診断ごとのルール名、報告位置、メッセージ全文。`computations` は生成コードのキャッシュ条件と対応付けられた計算のみを含む。どちらも解析不能なら `null`。プロジェクト全体の対象漏れは引き続き Vite プラグインで検査する。
 
-同梱の Compiler を [0.164.0](https://github.com/react/compiler/commit/1b0219680d63876a5254cb44dea15bc566f69f43)（`0.164.0-memo-ir.2`）に更新した。[分岐やループごとの解析状態のコピーを減らす修正](https://github.com/react/compiler/commit/1f659ca78d51a55893db7761dbe682ed40e50bdf)で、大きな関数のコンパイルが速くなる。`no-wide-memo-scope` でも、複数の修正候補をまとめて再コンパイルし、候補のある関数だけキャッシュを調べるようにした。
+## 旧版からの更新
 
-`devDependencies` の URL を [react-memo-lint-0.6.1.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.6.1/react-memo-lint-0.6.1.tgz) に変更し、ロックファイルを更新する。設定変更は不要。Compiler の更新で生成コードや診断が変わることがあるため、`npx oxlint` とビルドを再実行する。
-
-### v0.5.1 から v0.6.0 への更新
-
-v0.6.0 の `reactMemoLint()` では [`react-memo/no-wide-memo-scope`](docs/memo-scope.md) が既定でエラーになる。メモ化の範囲を狭められる箇所があると、これまで通っていた Oxlint や CI が更新後に失敗することがある。
-
-1. `devDependencies` の URL を [react-memo-lint-0.6.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.6.0/react-memo-lint-0.6.0.tgz) に変更し、ロックファイルを更新する。
-2. `npx oxlint` を実行し、[診断に表示される手順](docs/memo-lint.md)に沿って、警告を含めて第 1〜4 段の報告を 0 件にする。
-3. 第 5 段の `no-wide-memo-scope` は `npx oxlint --fix` でまとめて自動修正できる。他のルールの修正も適用されるため、差分を確認する。
-4. 自動修正後は整形が必要な場合がある。プロジェクトのフォーマッターで変更ファイルを整え、`npx oxlint` で再検査する。第 1〜4 段の報告が増えたら今回の修正を戻す。
-
-### v0.5.0 から v0.5.1 への更新
-
-Compiler がキャッシュした関数宣言が `analyzeSource` の `computations` から漏れる不具合を修正した。`devDependencies` の URL を [react-memo-lint-0.5.1.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.1/react-memo-lint-0.5.1.tgz) に変更し、ロックファイルを更新する。
-
-### v0.4.0 から v0.5.0 への更新
-
-`devDependencies` の URL を [react-memo-lint-0.5.0.tgz](https://github.com/KentoMoriwaki/react-memo-lint/releases/download/v0.5.0/react-memo-lint-0.5.0.tgz) に変更し、ロックファイルを更新する。既存の Oxlint と Vite の設定はそのまま使える。
-
-### v0.3.1 から v0.4.0 への移行
-
-1. `devDependencies` の `typescript` を `>=7.1 <8` に更新する。Oxlint と Vite のビルドは [TypeScript 7.1 のネイティブ API](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) を使う。TypeScript 7.0 以前を使うプロジェクトでは、TypeScript 5.9〜6 と v0.3.1 の組み合わせを維持する。
-2. `react-memo-lint` の URL を v0.4.0 の `react-memo-lint-0.4.0.tgz` に変更してロックファイルを更新する。TypeScript のプラットフォーム別バイナリが必要なため、インストール時は optional dependencies を有効にする。
-3. `npx tsc --version` で 7.1 以上を確認し、`npx oxlint` と `npx vite build` を実行する。`react-memo.config.json` の変更は不要。既存の tsconfig に TypeScript 7 で廃止されたオプションがある場合は更新する。
-
-### v0.3.0 から v0.3.1 への更新
-
-`devDependencies` の URL を v0.3.1 の `react-memo-lint-0.3.1.tgz` に変更し、ロックファイルを更新する。設定変更は不要。開発中の対象漏れは Oxlint で確認し、ファイルをまたぐ参照も含めた最終確認には `vite build` を使う。
-
-### v0.2.0 から v0.3.0 への移行
-
-1. `devDependencies` の URL を v0.3.0 の `react-memo-lint-0.3.0.tgz` に変更し、ロックファイルを更新する。
-2. v0.3.0 で独自 CLI を廃止したため、CI で `react-memo-lint check` を実行していた箇所を [Oxlint と Vite の検査](#ci-と検査範囲)に切り替える。テストや Storybook でしか読み込まないファイルは、それぞれの Vite 設定にも `reactCompiler()` を追加する。
-3. `react-memo.config.json` は読み込み時に [JSON Schema](react-memo.schema.json) で検証される。設定エラーが出たら、表示された項目を修正する。
-4. Oxlint でルールを上書きしている場合は、`react-memo/` の後ろを次のように変更する。
-
-| 旧名                   | 新名                                                                                                   |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| `compile`              | `require-compilation`（未選択）、`no-bailout`（コンパイル断念）、`no-compiler-opt-out`（明示的な除外） |
-| `dropped-memo`         | `no-dropped-memoization`                                                                               |
-| `unstable-hook-result` | `require-hook-destructuring`（分割代入）と `no-unstable-hook-input`（入力の検査）                      |
-| `no-contract`          | `require-hook-contract`（警告）                                                                        |
-| `flat-jsx-map`         | `no-unstable-jsx-map-props`                                                                            |
-| `manual-memo`          | `no-manual-memoization` に統合                                                                         |
+[バージョンごとの移行手順](docs/migration.md)を参照。
 
 ## 開発
 
