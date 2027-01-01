@@ -76,7 +76,8 @@ export const noEffectDerivedDependencies: CreateRule = {
       ),
       string: withRepair(
         rule,
-        "Effect 専用の文字列です。Effect の中で組み立て、依存配列には元の値を指定してください。比較だけに使う文字列は取り除いてください。",
+        "Effect 専用の文字列は Effect の中で組み立て、比較専用なら取り除いてください。" +
+          "依存配列には元の値を指定してください。再取得や再接続が増えたら、差分比較と後始末の例を確認してください。",
       ),
       opaque: withRepair(
         rule,

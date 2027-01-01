@@ -379,23 +379,16 @@ return <Child items={data.items} />; // 許容
 
 両設定の Oxlint で既定のエラー。React の `useEffect`、`useLayoutEffect`、`useInsertionEffect` を検査する。依存配列はその場で書き、各要素を展開せずに列挙する。依存配列を省略した Effect は対象外。
 
-**まず、計算を Effect の中に移し、元の値を依存配列に書く。** 例えば、一覧の取得に使う ID は Effect の中で作る。
+**依存配列には Effect が読む props・state・関数などのリアクティブな値を書く。** 実行回数を絞るために依存を省かない。まず計算を Effect の中に移す。例えば、一覧の取得や接続を始めて停止関数を返す `start` には、次のように ID を渡す。
 
 ```tsx
-// 修正前
-const ids = items.map((item) => item.id);
-useEffect(() => {
-  load(ids).then(setPrices);
-}, [ids, load]);
-
-// 修正後
 useEffect(() => {
   const ids = items.map((item) => item.id);
-  load(ids).then(setPrices);
-}, [items, load]);
+  return start(ids);
+}, [items, start]);
 ```
 
-`ids` の計算が読むのは `items` だけでも、その配列を使って合計金額を計算すると、Compiler が `prices` も一緒に比較することがある。取得のたびに新しい価格オブジェクトが届くと、`prices` の更新で `ids` が作り直され、次の取得が始まる。表示処理の追加で接続がやり直される場合もある。**現在のキャッシュ条件や Effect 内に setter があるかどうかにかかわらず、ソース上の依存値の作り方を検査する。**
+レンダー中に作った `ids` を依存にすると、表示用の合計金額の計算を加えただけで、Compiler が価格も一緒に比較することがある。価格の取得で `ids` が作り直され、次の取得が始まり得る。現在のキャッシュ条件や setter の有無にかかわらず検査する。
 
 ### 依存に使う参照
 
@@ -409,14 +402,68 @@ props、state、hook の戻り値、固定のプロパティ、これらの別�
 
 テンプレートへの埋め込み、文字列の `+`・`+=`・`concat`、`JSON.stringify`、`join`、`String`、`toString` などで組み立て、Effect だけで使う文字列はエラー。比較のためだけに依存配列に書く場合も含む。表示やイベント処理でも使う文字列、真偽値・数値の計算、`trim()` などの正規化は外に残せる。独自関数の内部や別ファイルの使い方までは追わない。
 
+送信用の URL などは Effect 内で組み立てる。比較専用の文字列は取り除き、元の値を依存にする。
+
+### 再取得や再接続が増えたら
+
+**ID の変更だけを知りたいなら、`items` を依存に残し、Effect 内で前回の ID 一覧と比較する。** 同じなら進行中の処理を保つ。上の例に早期リターンだけを足すと、比較の前にクリーンアップが走って処理が止まる。切り替え時は前の処理を停止し、アンマウント時の後始末は別の Effect に分ける。
+
+<details>
+<summary>取得と接続の例</summary>
+
+取得には `useIdSync(items, startLoad)`、接続には `useIdSync(items, startConnection)` を使う。ここでは ID の順序も区別する。`start` が変わっても切り替わるので、下の開始関数はモジュール直下に置く。
+
 ```tsx
-// URL は Effect 内で組み立てる
-useEffect(() => {
-  load(`/items/${id}`);
-}, [id]);
+type Start = (ids: number[]) => () => void;
+
+function useIdSync(items: { id: number }[], start: Start) {
+  const live = useRef<{ ids: number[]; start: Start; stop: () => void } | null>(null);
+  useEffect(() => {
+    const ids = items.map((item) => item.id);
+    const prev = live.current;
+    if (
+      prev?.start === start &&
+      prev.ids.length === ids.length &&
+      ids.every((id, i) => id === prev.ids[i])
+    )
+      return;
+    live.current = null;
+    prev?.stop();
+    live.current = { ids, start, stop: start(ids) };
+  }, [items, start]);
+
+  useEffect(
+    () => () => {
+      live.current?.stop();
+      live.current = null;
+    },
+    [],
+  );
+}
+
+function startLoad(ids: number[]) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  load(ids, signal).then(
+    (data) => {
+      if (!signal.aborted) show(data);
+    },
+    (error) => {
+      if (!signal.aborted) report(error);
+    },
+  );
+  return () => controller.abort();
+}
+
+function startConnection(ids: number[]) {
+  const socket = connect(ids);
+  return () => socket.close();
+}
 ```
 
-比較専用の文字列は取り除き、同期に必要な元の値を依存にする。配列の内容が同じでも参照が変わると再実行される。配列を毎回作っている場合は、その計算も中に移すか、必要な入力からメモ化する。無関係な更新で再取得や再接続が増えないか確認する。
+開発時の StrictMode では初回に開始 → 停止 → 再開する。停止時に記録も消し、古い応答を反映しない。ID が同じ更新で処理が続き、変更時に切り替わり、アンマウント後に残らないことを確認する。
+
+</details>
 
 ### 自動修正と再検査
 
