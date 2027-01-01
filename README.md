@@ -2,6 +2,8 @@
 
 Finds memoization that React Compiler silently gave up on, and builds with the same Compiler that was checked. Diagnostics and docs are in Japanese. Unofficial; not affiliated with the React or Oxc teams.
 
+**React のコードを書く前に**、インストールした版の[短いガイド](docs/writing-react.md)（`node_modules/react-memo-lint/docs/writing-react.md`）を読む。
+
 React Compiler は、コンパイルに成功しても、hook をまたぐ値のメモ化を黙ってやめることがある。公式の lint は報告しない。このパッケージはそれを `no-dropped-memoization` として報告し、消失を防ぐ修正を案内する。どちらの設定でも普段は計算や関数をそのまま書く。既にメモ化されている箇所は、再計算の条件が広いだけなら報告しない。
 
 | `manualMemoization` | `useMemo` / `useCallback` | 消失した計算に専用のキャッシュが必要なとき                                       |
