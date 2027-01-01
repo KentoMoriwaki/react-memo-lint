@@ -17,6 +17,10 @@ const steps = {
 
 export type RepairRule = keyof typeof steps;
 
+// Severity alone does not prevent Oxlint from applying a warning's fix.
+export const reportOnly = "report-only";
+export const reportOnlySchema = [{ enum: [reportOnly] }];
+
 const declaration =
   "宣言まで使わないクロージャは宣言の後に移し、先に使う場合は宣言を前に移してください。";
 
